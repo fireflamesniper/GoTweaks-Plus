@@ -501,7 +501,7 @@ namespace XboxGamingBar
                 // Load Legion L settings
                 if (settings.Values.TryGetValue("LegionL_Action", out var lAction) && lAction is int lActionInt)
                 {
-                    if (LegionLActionComboBox != null && lActionInt >= 0 && lActionInt <= 7)
+                    if (LegionLActionComboBox != null && lActionInt >= 0 && lActionInt <= 8)
                         LegionLActionComboBox.SelectedIndex = lActionInt;
                 }
                 if (settings.Values.TryGetValue("LegionL_Shortcut", out var lShortcut) && lShortcut is string lShortcutStr)
@@ -517,7 +517,7 @@ namespace XboxGamingBar
                 // Load Legion R settings
                 if (settings.Values.TryGetValue("LegionR_Action", out var rAction) && rAction is int rActionInt)
                 {
-                    if (LegionRActionComboBox != null && rActionInt >= 0 && rActionInt <= 7)
+                    if (LegionRActionComboBox != null && rActionInt >= 0 && rActionInt <= 8)
                         LegionRActionComboBox.SelectedIndex = rActionInt;
                 }
                 if (settings.Values.TryGetValue("LegionR_Shortcut", out var rShortcut) && rShortcut is string rShortcutStr)
@@ -532,7 +532,7 @@ namespace XboxGamingBar
 
                 // Long-press variants
                 if (settings.Values.TryGetValue("LegionL_LongAction", out var lLongA) && lLongA is int lLongAi &&
-                    LegionLLongActionComboBox != null && lLongAi >= 0 && lLongAi <= 7)
+                    LegionLLongActionComboBox != null && lLongAi >= 0 && lLongAi <= 8)
                     LegionLLongActionComboBox.SelectedIndex = lLongAi;
                 if (settings.Values.TryGetValue("LegionL_LongShortcut", out var lLongS) && lLongS is string lLongSs)
                     LoadKeysFromString("LegionLLong", lLongSs, FindName("LegionLLongKeyTags") as ItemsControl);
@@ -540,7 +540,7 @@ namespace XboxGamingBar
                     FindName("LegionLLongCommandTextBox") is TextBox lLongTb)
                     lLongTb.Text = lLongCs;
                 if (settings.Values.TryGetValue("LegionR_LongAction", out var rLongA) && rLongA is int rLongAi &&
-                    LegionRLongActionComboBox != null && rLongAi >= 0 && rLongAi <= 7)
+                    LegionRLongActionComboBox != null && rLongAi >= 0 && rLongAi <= 8)
                     LegionRLongActionComboBox.SelectedIndex = rLongAi;
                 if (settings.Values.TryGetValue("LegionR_LongShortcut", out var rLongS) && rLongS is string rLongSs)
                     LoadKeysFromString("LegionRLong", rLongSs, FindName("LegionRLongKeyTags") as ItemsControl);

@@ -24,6 +24,9 @@ namespace XboxGamingBarHelper.Labs
         ToggleDesktopControls = 4,
         TouchKeyboard = 5,
         ToggleControllerEmulation = 6,
+        // Opens Steam's overlay only (no Game Bar); no-op unless Steam is running and the
+        // foreground app has Steam's overlay. See SteamGuideAction.
+        SteamGuide = 7,
     }
 
     /// <summary>
@@ -4562,6 +4565,12 @@ namespace XboxGamingBarHelper.Labs
                         Logger.Info($"LegionButtonMonitor: {buttonName} pressed -> Toggle Controller Emulation");
                         try { OnToggleControllerEmulationRequested?.Invoke(); }
                         catch (Exception ex) { Logger.Error($"Toggle Controller Emulation failed: {ex.Message}"); }
+                        break;
+
+                    case LegionButtonAction.SteamGuide:
+                        Logger.Info($"LegionButtonMonitor: {buttonName} pressed -> Steam Guide");
+                        // Off the HID report loop: the foreground-module check can take a moment.
+                        System.Threading.Tasks.Task.Run(() => SteamGuideAction.Trigger());
                         break;
                 }
             }

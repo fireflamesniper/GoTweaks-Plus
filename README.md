@@ -32,6 +32,10 @@ Everything in GoTweaks, plus the following.
 - When no game is running, GoTweaks Plus switches to a separate **Desktop profile**. Power settings you change on the desktop (TDP, CPU boost, EPP, AutoTDP, performance mode and more) are saved to it, and it's restored whenever you leave a game.
 - Games with their own profile use that profile. Games without one keep using the global profile, so in-game tweaks never change your desktop settings.
 
+### Call Steam Guide (Special Remapping)
+- New action for the Legion L/R buttons (click or hold): opens **only Steam's overlay**, the way the Steam button does, so Xbox Game Bar and other overlays don't pop up. Works in Steam games, including games started from Steam Big Picture.
+- Does nothing when Steam isn't running, or when the app in front isn't a Steam game. It uses Steam's default overlay shortcut (Shift+Tab).
+
 ### Certificate
 - Releases are signed with a new test certificate (publisher `CN=dg`). GoTweaks' original certificate had expired. The install script installs the new certificate for you.
 
