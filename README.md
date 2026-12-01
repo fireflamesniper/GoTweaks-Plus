@@ -32,9 +32,13 @@ Everything in GoTweaks, plus the following.
 - When no game is running, GoTweaks Plus switches to a separate **Desktop profile**. Power settings you change on the desktop (TDP, CPU boost, EPP, AutoTDP, performance mode and more) are saved to it, and it's restored whenever you leave a game.
 - Games with their own profile use that profile. Games without one keep using the global profile, so in-game tweaks never change your desktop settings.
 
-### Call Steam Guide (Special Remapping)
-- New action for the Legion L/R buttons (click or hold): opens **only Steam's overlay**, the way the Steam button does, so Xbox Game Bar and other overlays don't pop up. Works in Steam games, including games started from Steam Big Picture.
-- Does nothing when Steam isn't running, or when the app in front isn't a Steam game. It uses Steam's default overlay shortcut (Shift+Tab).
+### Xbox Button (Special Remapping)
+- New action for the Legion L/R buttons (click or hold): acts exactly like the Xbox button on a controller, a real Guide press on the virtual Xbox controller, held for as long as you hold the Legion button.
+- **Steam Guide shortcuts work while holding it.** When Steam or a Steam game is in front, holding the Guide-mapped Legion button and pressing another button triggers Steam's Guide shortcuts (Guide+R1 screenshot, recording and so on).
+- Steam's "Guide button focuses Steam" setting works with it. Windows also opens Game Bar for any controller's Xbox button; turn off "Open Xbox Game Bar using ⓧ on a controller" in Game Bar settings if you only want Steam to respond.
+
+### Quick Settings Controller tile
+- The Controller tile cycles **Off → Xbox (your usual type) → DS4 → Off**, so DualShock 4 emulation is one tap away again.
 
 ### Certificate
 - Releases are signed with a new test certificate (publisher `CN=dg`). GoTweaks' original certificate had expired. The install script installs the new certificate for you.

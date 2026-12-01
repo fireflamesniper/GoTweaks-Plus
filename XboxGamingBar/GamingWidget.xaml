@@ -8571,7 +8571,7 @@
                                             <ComboBoxItem Content="Desktop Controls"/>
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
-                                            <ComboBoxItem Content="Call Steam Guide"/>
+                                            <ComboBoxItem Content="Xbox Button"/>
                                         </ComboBox>
                                     </Grid>
 
@@ -8626,7 +8626,7 @@
                                             <ComboBoxItem Content="Desktop Controls"/>
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
-                                            <ComboBoxItem Content="Call Steam Guide"/>
+                                            <ComboBoxItem Content="Xbox Button"/>
                                         </ComboBox>
                                     </Grid>
                                     <StackPanel x:Name="LegionLLongShortcutPanel" Margin="0,8,0,0" HorizontalAlignment="Right" Visibility="Collapsed" Orientation="Horizontal">
@@ -8681,7 +8681,7 @@
                                             <ComboBoxItem Content="Desktop Controls"/>
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
-                                            <ComboBoxItem Content="Call Steam Guide"/>
+                                            <ComboBoxItem Content="Xbox Button"/>
                                         </ComboBox>
                                     </Grid>
 
@@ -8736,7 +8736,7 @@
                                             <ComboBoxItem Content="Desktop Controls"/>
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
-                                            <ComboBoxItem Content="Call Steam Guide"/>
+                                            <ComboBoxItem Content="Xbox Button"/>
                                         </ComboBox>
                                     </Grid>
                                     <StackPanel x:Name="LegionRLongShortcutPanel" Margin="0,8,0,0" HorizontalAlignment="Right" Visibility="Collapsed" Orientation="Horizontal">

@@ -1334,7 +1334,12 @@ namespace XboxGamingBarHelper
                                        actionType == 0 ? "Xbox Guide" :
                                        actionType == 1 ? $"Shortcut: {shortcutOrCommand}" :
                                        actionType == 2 ? $"Command: {shortcutOrCommand}" :
-                                       "Focus GoTweaks";
+                                       actionType == 3 ? "Focus GoTweaks" :
+                                       actionType == 4 ? "Desktop Controls" :
+                                       actionType == 5 ? "Touch Keyboard" :
+                                       actionType == 6 ? "Toggle Controller Emu" :
+                                       actionType == 7 ? "Xbox Button" :
+                                       $"Action {actionType}";
                     Logger.Info($"Labs: Legion {button} button configured -> {actionName}");
                     return true;
                 }
@@ -1418,7 +1423,12 @@ namespace XboxGamingBarHelper
                                        actionType == 0 ? "Xbox Guide" :
                                        actionType == 1 ? $"Shortcut: {shortcutOrCommand}" :
                                        actionType == 2 ? $"Command: {shortcutOrCommand}" :
-                                       "Focus GoTweaks";
+                                       actionType == 3 ? "Focus GoTweaks" :
+                                       actionType == 4 ? "Desktop Controls" :
+                                       actionType == 5 ? "Touch Keyboard" :
+                                       actionType == 6 ? "Toggle Controller Emu" :
+                                       actionType == 7 ? "Xbox Button" :
+                                       $"Action {actionType}";
                     Logger.Info($"Labs: Scroll {direction} configured -> {actionName}");
                     return true;
                 }

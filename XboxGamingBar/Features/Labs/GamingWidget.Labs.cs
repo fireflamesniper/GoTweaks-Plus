@@ -641,7 +641,10 @@ namespace XboxGamingBar
 
                 int selection = actionComboBox.SelectedIndex;
                 bool enabled = selection > 0;
-                int actionType = selection == 1 ? 0 : selection == 2 ? 1 : selection == 3 ? 2 : selection == 4 ? 3 : selection == 5 ? 4 : selection == 6 ? 5 : selection == 7 ? 6 : 0;
+                // UI index N maps to helper action N-1 (list order == LegionButtonAction order). The old
+                // hand-written ternary chain stopped at index 7 and fell back to 0 (Guide), so any
+                // newer action was silently sent as Guide.
+                int actionType = selection > 0 ? selection - 1 : 0;
 
                 string shortcutOrCommand = "";
                 if (selection == 2)
@@ -702,7 +705,10 @@ namespace XboxGamingBar
                 int selection = actionComboBox.SelectedIndex; // 0=Disabled, 1=Xbox Guide, 2=Shortcut, 3=Command, 4=Focus GoTweaks
                 bool enabled = selection != 0;
                 // Convert UI selection to helper action type: 0=Xbox Guide, 1=Shortcut, 2=Command, 3=Focus GoTweaks
-                int actionType = selection == 1 ? 0 : selection == 2 ? 1 : selection == 3 ? 2 : selection == 4 ? 3 : selection == 5 ? 4 : selection == 6 ? 5 : selection == 7 ? 6 : 0;
+                // UI index N maps to helper action N-1 (list order == LegionButtonAction order). The old
+                // hand-written ternary chain stopped at index 7 and fell back to 0 (Guide), so any
+                // newer action was silently sent as Guide.
+                int actionType = selection > 0 ? selection - 1 : 0;
 
                 string shortcutOrCommand = "";
                 if (selection == 2)
