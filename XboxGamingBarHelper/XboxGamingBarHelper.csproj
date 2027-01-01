@@ -455,6 +455,8 @@
     <Compile Include="Core\HelperProperties.cs" />
     <Compile Include="Core\HelperProperty.cs" />
     <Compile Include="Core\TimedWebClient.cs" />
+    <Compile Include="Core\VerifiedDownload.cs" />
+    <Compile Include="Settings\UsbipVersions.cs" />
     <Compile Include="Core\HotkeyManager.cs" />
     <Compile Include="Core\ControllerHotkeyMonitor.cs" />
     <Compile Include="Core\IManager.cs" />
@@ -477,6 +479,7 @@
     <Compile Include="Performance\Sensors\CPUClockSensor.cs" />
     <Compile Include="Performance\Sensors\CPUTemperatureSensor.cs" />
     <Compile Include="Performance\Sensors\VRMTemperatureSensor.cs" />
+    <Compile Include="Performance\Sensors\WindowsGpuTemperature.cs" />
     <Compile Include="Performance\Sensors\CPUUsageSensor.cs" />
     <Compile Include="Performance\Sensors\CPUWattageSensor.cs" />
     <Compile Include="Performance\Sensors\GPUClockSensor.cs" />
@@ -505,6 +508,7 @@
     <Compile Include="Power\PowerManager.cs" />
     <Compile Include="Power\PowerButtonActionProperty.cs" />
     <Compile Include="Power\DisplayTimeoutProperty.cs" />
+    <Compile Include="Power\AwakeIdleTracker.cs" />
     <Compile Include="Power\HibernateTimeoutProperty.cs" />
     <Compile Include="Profile\DeleteGameProfileProperty.cs" />
     <Compile Include="Profile\GameProfileProperty.cs" />
@@ -512,15 +516,21 @@
     <Compile Include="Profile\ProfileManager.cs" />
     <Compile Include="ElevationBootstrapper.cs" />
     <Compile Include="GoTweaksService.cs" />
+    <Compile Include="Services\HelperStartupRules.cs" />
+    <Compile Include="Services\LauncherMarker.cs" />
+    <Compile Include="Power\PowerSourceValues.cs" />
     <Compile Include="Services\HelperDeploymentService.cs" />
     <Compile Include="Services\LenovoDriverCheckService.cs" />
+    <Compile Include="Services\GoTweaksUpdateRules.cs" />
     <Compile Include="Services\GoTweaksUpdateService.cs" />
     <Compile Include="Services\SetupHealthService.cs" />
     <Compile Include="Services\UninstallService.cs" />
     <Compile Include="Services\ScheduledTaskService.cs" />
     <Compile Include="Services\SystemRestoreService.cs" />
     <Compile Include="IPC\NamedPipeServer.cs" />
+    <Compile Include="IPC\OutgoingQueue.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="Startup\Program.Exit.cs" />
     <Compile Include="Startup\Program.PackageLifecycle.cs" />
     <Compile Include="Startup\Program.TrayAndSidebar.cs" />
     <Compile Include="Startup\Program.ProfileHandlers.cs" />
@@ -609,6 +619,7 @@
     <Compile Include="Settings\ProfileCustomGamePathProperty.cs" />
     <Compile Include="Settings\ProfileGamesOnlyProperty.cs" />
     <Compile Include="Settings\ProfileBlacklistPathsProperty.cs" />
+    <Compile Include="PresentMon\PresentMonCli.cs" />
     <Compile Include="PresentMon\PresentMonMetrics.cs" />
     <Compile Include="PresentMon\PresentMonRunner.cs" />
     <Compile Include="PresentMon\VrrProbe.cs" />
@@ -619,6 +630,7 @@
     <Compile Include="PawnIO\PawnIOWrapper.cs" />
     <Compile Include="PawnIO\RyzenSmuService.cs" />
     <Compile Include="AutoTDP\AutoTDPManager.cs" />
+    <Compile Include="AutoTDP\FrameClock.cs" />
     <Compile Include="AutoTDP\AutoTDPProperties.cs" />
     <Compile Include="AutoTDP\QLearningController.cs" />
     <Compile Include="AutoTDP\SARSAController.cs" />
@@ -658,6 +670,8 @@
     <Compile Include="Devices\GPD\GPDWin5Config.cs" />
     <Compile Include="Devices\Libraries\Legion\LegionGoController.cs" />
     <Compile Include="Devices\Libraries\Legion\LegionGoSController.cs" />
+    <Compile Include="Devices\Libraries\Legion\LegionGoSSettingsProperties.cs" />
+    <Compile Include="Devices\Libraries\Legion\LegionManager.GoSSettings.cs" />
     <Compile Include="Devices\Libraries\Legion\LegionGoLibrary.cs" />
     <Compile Include="Devices\Libraries\Legion\LegionControllerService.cs" />
     <Compile Include="Devices\Libraries\Legion\LenovoWMIService.cs" />
@@ -764,7 +778,7 @@
     <None Include="ADLXCSharpBind.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Include="ADLXCSharpBind.pdb">
+    <None Include="ADLXCSharpBind.pdb" Condition="Exists('ADLXCSharpBind.pdb')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <!-- Native gyro fusion (Jibb Smart's GamepadMotionHelpers, MIT). Built from
@@ -786,4 +800,15 @@
     <EmbeddedResource Include="Resources\DefaultGameProfiles\bundled_profiles.json" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- Give the exe the package's version, so its file properties identify the release. -->
+  <Target Name="StampFileVersion" BeforeTargets="CoreCompile">
+    <XmlPeek XmlInputPath="..\XboxGamingBarPackage\Package.appxmanifest" Query="/p:Package/p:Identity/@Version" Namespaces="&lt;Namespace Prefix='p' Uri='http://schemas.microsoft.com/appx/manifest/foundation/windows10' /&gt;">
+      <Output TaskParameter="Result" PropertyName="PackageVersion" />
+    </XmlPeek>
+    <WriteLinesToFile File="$(IntermediateOutputPath)FileVersion.cs" Lines="[assembly: System.Reflection.AssemblyFileVersion(&quot;$(PackageVersion)&quot;)]" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)FileVersion.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)FileVersion.cs" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -21,6 +21,7 @@ namespace XboxGamingBarHelper.RTSS
         private const string OSDSeparator = " <C=6E006A>|<C> ";
         private const string OSDBackground = "<P=0,0><L0><C=80000000><B=0,0>\b<C>";
         private const string OSDAppName = "GoTweaks OSD";
+        private bool orphanOsdCleared;
 
         private OSD rtssOSD;
         private readonly OSDItem[] osdItems;
@@ -519,7 +520,7 @@ namespace XboxGamingBarHelper.RTSS
             bool isRTSSRunning = RTSSHelper.IsRunning();
             if (isRTSSRunning && !rtssWasRunning)
             {
-                Logger.Info("RTSS became available — (re)initializing FPS limiter and re-applying FPS limit.");
+                Logger.Info("RTSS became available - (re)initializing FPS limiter and re-applying FPS limit.");
                 RTSSFPSLimiter.Initialize();
                 if (fpsLimit.Value > 0)
                 {
@@ -542,6 +543,26 @@ namespace XboxGamingBarHelper.RTSS
                         Logger.Debug($"Error clearing OSD: {ex.Message}");
                     }
                     rtssOSD = null;
+                }
+                else if (!orphanOsdCleared && isRTSSRunning)
+                {
+                    // If a previous helper was killed (crash, forced restart, update) its
+                    // "GoTweaks OSD" slot stays in RTSS shared memory and RTSS keeps drawing the
+                    // last text even with the overlay off. Claim that slot once
+                    // (the OSD ctor reuses the slot with our owner name), blank it and release it.
+                    try
+                    {
+                        using (var orphan = new OSD(OSDAppName))
+                        {
+                            orphan.Update(string.Empty);
+                        }
+                        orphanOsdCleared = true;
+                        Logger.Info("Cleared any leftover GoTweaks OSD slot (overlay off)");
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Debug($"Leftover OSD clear failed (will retry): {ex.Message}");
+                    }
                 }
 
                 return;
@@ -758,7 +779,18 @@ namespace XboxGamingBarHelper.RTSS
             }
             catch (Exception ex)
             {
-                Logger.Debug($"Error updating OSD: {ex.Message}");
+                // A live rtssOSD whose Update() throws means RTSS recreated its
+                // shared memory out from under us (RTSS restart/update, or another
+                // hook remapping it) - the cached handle now fails SHM validation.
+                // Swallowing this left rtssOSD non-null-but-dead: the recreation
+                // path (`if (rtssOSD == null) new OSD(...)`) never re-ran and the
+                // overlay stayed gone until a helper restart. Field report
+                // 2026-08-06 (Go 2): "OSD works, then fails again, doesn't come
+                // back." Dispose + null so the next tick rebuilds against the
+                // current shared memory.
+                Logger.Warn($"RTSS OSD update failed ({ex.GetType().Name}: {ex.Message}) - resetting OSD handle to recover on the next tick");
+                try { rtssOSD.Dispose(); } catch { }
+                rtssOSD = null;
             }
         }
 

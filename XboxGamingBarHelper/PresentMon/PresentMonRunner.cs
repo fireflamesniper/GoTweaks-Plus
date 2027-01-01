@@ -49,13 +49,14 @@ namespace XboxGamingBarHelper.PresentMon
 
         private readonly string _exePath;
         private readonly PresentMonMetrics _metrics;
-        private readonly object _gate = new object();
+        private readonly object _lifecycleLock = new object();
 
         private Process _process;
         private int _targetPid;
         private string _targetExe;
         private bool _active;
         private bool _disposed;
+        private Timer _restartTimer;
         private Timer _flushTimer;
         private Timer _heartbeatTimer;
         private int _restartCount;
@@ -82,7 +83,11 @@ namespace XboxGamingBarHelper.PresentMon
         private int _colGpuBusy     = -1;
         private int _colMsRenderPresentLatency = -1;
         private int _colMsUntilDisplayed = -1;
-        private bool _headerLogged;
+        private volatile bool _headerLogged;
+        private int _preHeaderLines;
+        private int _heartbeatsWithoutHeader;
+        private bool _basicTracking;
+        private int _trackingSwitches;
 
         public PresentMonRunner(string exePath, PresentMonMetrics metrics)
         {
@@ -93,7 +98,7 @@ namespace XboxGamingBarHelper.PresentMon
         public void Start(int processId, string processExeName)
         {
             if (processId <= 0) return;
-            lock (_gate)
+            lock (_lifecycleLock)
             {
                 if (_disposed) return;
                 if (_active && _targetPid == processId) return;
@@ -108,51 +113,56 @@ namespace XboxGamingBarHelper.PresentMon
                 _afmfRows = 0;
                 _repeatedRows = 0;
                 _lsfgPid = 0;
-                ResetColumns();
-                _metrics.Reset();
+                _basicTracking = false;
+                _trackingSwitches = 0;
                 SpawnUnlocked();
             }
         }
 
         public void Stop(string reason)
         {
-            lock (_gate) StopUnlocked(reason);
+            lock (_lifecycleLock) StopUnlocked(reason);
         }
 
         private void StopUnlocked(string reason)
         {
             _active = false;
-            int pid = _targetPid;
             _targetPid = 0;
             _targetExe = null;
-            try { _flushTimer?.Dispose(); } catch { }
+            ReleaseProcessUnlocked(reason);
+            _metrics.Reset();
+        }
+
+        private void ReleaseProcessUnlocked(string reason)
+        {
+            _restartTimer?.Dispose();
+            _restartTimer = null;
+            _flushTimer?.Dispose();
             _flushTimer = null;
-            try { _heartbeatTimer?.Dispose(); } catch { }
+            _heartbeatTimer?.Dispose();
             _heartbeatTimer = null;
 
-            if (_process != null)
+            var proc = _process;
+            _process = null;
+            if (proc != null)
             {
+                proc.Exited -= OnProcessExited;
                 try
                 {
-                    if (!_process.HasExited)
+                    if (!proc.HasExited)
                     {
                         Logger.Info($"PresentMonRunner: stopping subprocess (reason={reason})");
-                        try { _process.Kill(); } catch { }
+                        proc.Kill();
                     }
-                    _process.Dispose();
                 }
                 catch (Exception ex) { Logger.Debug($"PresentMonRunner: stop exception: {ex.Message}"); }
-                _process = null;
+                try { proc.Dispose(); }
+                catch (Exception ex) { Logger.Debug($"PresentMonRunner: dispose exception: {ex.Message}"); }
+
+                // A killed PresentMon leaves its ETW session behind. Clean it before respawning.
+                Program.CleanupOrphanEtwSessions();
             }
-
-            // PresentMon.Kill() does not release its ETW session; if we don't
-            // stop the leftover session ourselves, the next spawn hangs silently
-            // on provider enable. Cheap, no-op when there's nothing to clean.
-            try { Program.CleanupOrphanEtwSessions(); }
-            catch (Exception ex) { Logger.Debug($"PresentMonRunner: post-stop ETW cleanup threw {ex.Message}"); }
-
             ResetColumns();
-            _metrics.Reset();
         }
 
         private void ResetColumns()
@@ -160,6 +170,8 @@ namespace XboxGamingBarHelper.PresentMon
             _colApplication = _colProcessId = _colFrameType = _colMsBetween = -1;
             _colCpuBusy = _colGpuBusy = _colMsRenderPresentLatency = _colMsUntilDisplayed = -1;
             _headerLogged = false;
+            _preHeaderLines = 0;
+            _heartbeatsWithoutHeader = 0;
         }
 
         private void SpawnUnlocked()
@@ -184,27 +196,12 @@ namespace XboxGamingBarHelper.PresentMon
                 int lsfgPid = FindLosslessScalingPid(out string lsfgExe);
                 _lsfgPid = lsfgPid;
 
-                string targetClause;
                 if (lsfgPid > 0 && !string.IsNullOrEmpty(_targetExe))
-                {
-                    targetClause = $"--process_name {_targetExe} --process_name {lsfgExe}";
                     Logger.Info($"PresentMonRunner: LSFG detected (pid={lsfgPid}, exe='{lsfgExe}'); capturing both '{_targetExe}' and '{lsfgExe}' via --process_name");
-                }
-                else
-                {
-                    targetClause = $"--process_id {_targetPid}";
-                }
 
-                var args =
-                    $"--session_name {sessionName} " +
-                    "--stop_existing_session " +
-                    "--output_stdout " +
-                    "--no_console_stats " +
-                    "--track_frame_type " +
-                    "--terminate_on_proc_exit " +
-                    targetClause;
+                string args = PresentMonCli.BuildArguments(sessionName, _targetPid, _targetExe, lsfgExe, _basicTracking);
 
-                Logger.Info($"PresentMonRunner: spawning for '{_targetExe}' (pid={_targetPid}), restart#{_restartCount}, session={sessionName}");
+                Logger.Info($"PresentMonRunner: spawning for '{_targetExe}' (pid={_targetPid}), restart#{_restartCount}, session={sessionName}, tracking={(_basicTracking ? "basic" : "full")}");
 
                 var psi = new ProcessStartInfo
                 {
@@ -215,32 +212,35 @@ namespace XboxGamingBarHelper.PresentMon
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 };
-                var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                var p = new Process { StartInfo = psi };
+                _process = p;
                 p.OutputDataReceived += OnStdoutLine;
                 p.ErrorDataReceived += OnStderrLine;
                 p.Exited += OnProcessExited;
                 if (!p.Start())
                 {
                     Logger.Warn("PresentMonRunner: Process.Start returned false");
+                    _process = null;
+                    p.Dispose();
                     _active = false;
                     return;
                 }
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
-                _process = p;
+                p.EnableRaisingEvents = true;
                 _flushTimer = new Timer(_ => { try { _metrics.FlushPerSecond(); } catch { } }, null, 1000, 1000);
-                _heartbeatTimer = new Timer(_ => OnHeartbeat(), null, 5000, 5000);
+                _heartbeatTimer = new Timer(_ => OnHeartbeat(p, sessionName), null, 5000, 5000);
             }
             catch (Exception ex)
             {
                 Logger.Warn($"PresentMonRunner: spawn failed: {ex.GetType().Name}: {ex.Message}");
-                _active = false;
+                StopUnlocked("spawn failed");
             }
         }
 
         private void OnStdoutLine(object sender, DataReceivedEventArgs e)
         {
-            if (string.IsNullOrEmpty(e.Data)) return;
+            if (!ReferenceEquals(sender, _process) || string.IsNullOrEmpty(e.Data)) return;
             try
             {
                 if (_colFrameType < 0 && _colApplication < 0)
@@ -254,7 +254,8 @@ namespace XboxGamingBarHelper.PresentMon
                         }
                         return;
                     }
-                    Logger.Debug($"PresentMonRunner: non-header pre-data line: {e.Data}");
+                    if (Interlocked.Increment(ref _preHeaderLines) == 1)
+                        Logger.Info($"PresentMonRunner: first non-header stdout: {e.Data.Substring(0, Math.Min(200, e.Data.Length))}");
                     return;
                 }
                 ParseDataLine(e.Data);
@@ -343,7 +344,48 @@ namespace XboxGamingBarHelper.PresentMon
             }
         }
 
-        private void OnHeartbeat()
+        private void OnHeartbeat(Process expected, string sessionName)
+        {
+            lock (_lifecycleLock)
+            {
+                if (!_active || !ReferenceEquals(expected, _process)) return;
+                OnHeartbeatUnlocked();
+                if (!ReferenceEquals(expected, _process) || _headerLogged) return;
+                // No output: the game may not draw yet, or full tracking does not work here. Try the
+                // other mode after 15 s. Slow down after four tries.
+                if (++_heartbeatsWithoutHeader < (_trackingSwitches < 4 ? 3 : 12)) return;
+                if (_trackingSwitches > 0)
+                {
+                    SwitchTrackingUnlocked();
+                    return;
+                }
+            }
+
+            // Keep the bounded, read-only logman query outside the lifecycle lock.
+            string etw = Program.DescribePresentMonSession(sessionName);
+            lock (_lifecycleLock)
+            {
+                if (!ReferenceEquals(expected, _process) || _headerLogged) return;
+                string child;
+                try
+                {
+                    child = expected.HasExited ? "exited" : $"alive cpuMs={expected.TotalProcessorTime.TotalMilliseconds:F0}";
+                }
+                catch (Exception ex) { child = $"unknown ({ex.Message})"; }
+                Logger.Warn($"PresentMonRunner: no CSV header after 15s, childPid={expected.Id} {child}, targetPid={_targetPid} targetAlive={IsProcessAlive(_targetPid)}, nonHeaderLines={Volatile.Read(ref _preHeaderLines)}, session={sessionName} {etw}");
+                SwitchTrackingUnlocked();
+            }
+        }
+
+        private void SwitchTrackingUnlocked()
+        {
+            _trackingSwitches++;
+            _basicTracking = !_basicTracking;
+            ReleaseProcessUnlocked("no output, changing tracking mode");
+            SpawnUnlocked();
+        }
+
+        private void OnHeartbeatUnlocked()
         {
             try
             {
@@ -495,29 +537,32 @@ namespace XboxGamingBarHelper.PresentMon
 
         private void OnProcessExited(object sender, EventArgs e)
         {
-            int exitCode = -1;
-            try { exitCode = _process?.ExitCode ?? -1; } catch { }
-            Logger.Info($"PresentMonRunner: subprocess exited (exitCode={exitCode}, linesParsed={Interlocked.Read(ref _linesParsed)})");
-            lock (_gate)
+            // Process disposal can wait for this callback. Never take the lifecycle
+            // lock here, even for an exit raised synchronously by HasExited.
+            ThreadPool.QueueUserWorkItem(_ => HandleExit((Process)sender));
+        }
+
+        private void HandleExit(Process exited)
+        {
+            lock (_lifecycleLock)
             {
-                if (!_active || _disposed) return;
+                if (!_active || _disposed || !ReferenceEquals(exited, _process)) return;
+                int exitCode = -1;
+                try { exitCode = exited.ExitCode; } catch { }
+                Logger.Info($"PresentMonRunner: subprocess exited (exitCode={exitCode}, linesParsed={Interlocked.Read(ref _linesParsed)})");
                 if (_restartCount >= 2)
                 {
                     Logger.Warn("PresentMonRunner: hit restart cap, will not respawn");
-                    _active = false;
+                    StopUnlocked("restart cap");
                     return;
                 }
                 _restartCount++;
-                Timer t = null;
-                t = new Timer(_ =>
+                _restartTimer = new Timer(_ =>
                 {
-                    try { t.Dispose(); } catch { }
-                    lock (_gate)
+                    lock (_lifecycleLock)
                     {
-                        if (!_active || _disposed) return;
-                        try { _process?.Dispose(); } catch { }
-                        _process = null;
-                        ResetColumns();
+                        if (!_active || _disposed || !ReferenceEquals(exited, _process)) return;
+                        ReleaseProcessUnlocked("respawn");
                         SpawnUnlocked();
                     }
                 }, null, 2000, Timeout.Infinite);
@@ -526,7 +571,7 @@ namespace XboxGamingBarHelper.PresentMon
 
         public void Dispose()
         {
-            lock (_gate)
+            lock (_lifecycleLock)
             {
                 _disposed = true;
                 StopUnlocked("dispose");

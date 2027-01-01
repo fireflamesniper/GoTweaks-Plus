@@ -531,10 +531,27 @@
                 <ScrollViewer x:Name="SetupScrollViewer" XYFocusUpNavigationStrategy="NavigationDirectionDistance" XYFocusDownNavigationStrategy="NavigationDirectionDistance" VerticalScrollBarVisibility="Auto" Visibility="Collapsed"
                               BringIntoViewOnFocusChange="True">
                     <StackPanel Padding="16,8,16,16">
+                        <!-- Welcome card: dev note + detected device -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Welcome to GoTweaks" Style="{StaticResource CardTitleStyle}"/>
+                                <TextBlock Style="{StaticResource CardCaptionStyle}" TextWrapping="Wrap"
+                                           Text="Hey, I'm LtChipotle (corando98 on GitHub). GoTweaks is a free, open-source passion project I build in my spare time. It's tailored for the Legion Go series, though it might work on other devices too. Install the companion tools below, pick a theme, and make the widget yours. If something breaks or you have an idea, open an issue on GitHub: your reports are what keep this project moving. Enjoy!"/>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Detected device" FontSize="14" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="SetupDeviceText" Grid.Column="1" Text="Detecting..." FontSize="13" Foreground="#888888" VerticalAlignment="Center"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
                         <Border Style="{StaticResource CardStyle}">
                             <StackPanel>
                                 <TextBlock Text="First-time Setup" Style="{StaticResource CardTitleStyle}"/>
-                                <TextBlock Text="GoTweaks needs a few free companion tools for its full feature set. Install what you plan to use — this tab disappears once everything is in place (or hide it under System → Customization)."
+                                <TextBlock Text="GoTweaks needs a few free companion tools for its full feature set. Install what you plan to use. This tab disappears once everything is in place (or hide it under System → Customization)."
                                            Style="{StaticResource CardCaptionStyle}"
                                            TextWrapping="Wrap"/>
 
@@ -603,6 +620,107 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
+
+                        <!-- Personalize card: mirrors of the Customization controls.
+                             Handlers proxy to the canonical controls (ThemeComboBox etc.)
+                             so all persistence/apply logic stays in one place. -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Personalize" Style="{StaticResource CardTitleStyle}"/>
+                                <TextBlock Text="Quick preferences. The full set lives under System → Customization"
+                                           Style="{StaticResource CardCaptionStyle}" TextWrapping="Wrap"/>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Theme" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Widget color theme" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <ComboBox Style="{StaticResource ModernComboBoxStyle}" x:Name="SetupThemeComboBox"
+                                              Grid.Column="1"
+                                              Width="130"
+                                              VerticalAlignment="Center"
+                                              SelectionChanged="SetupThemeComboBox_SelectionChanged">
+                                        <ComboBoxItem Content="Default"/>
+                                        <ComboBoxItem Content="Dark"/>
+                                        <ComboBoxItem Content="OLED"/>
+                                        <ComboBoxItem Content="Dracula"/>
+                                        <ComboBoxItem Content="Nord"/>
+                                        <ComboBoxItem Content="Catppuccin"/>
+                                        <ComboBoxItem Content="Win11" IsSelected="True"/>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Nav bar icons" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Show icons instead of text on the navigation tabs"
+                                                   FontSize="11" Foreground="#888888" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="SetupNavBarIconsToggle"
+                                                  Grid.Column="1"
+                                                  IsOn="False"
+                                                  Toggled="SetupNavBarIconsToggle_Toggled"
+                                                  Style="{StaticResource ModernToggleStyle}"/>
+                                </Grid>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Check for updates on start" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Look for new GoTweaks releases when the widget opens"
+                                                   FontSize="11" Foreground="#888888" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="SetupUpdateOnStartToggle"
+                                                  Grid.Column="1"
+                                                  IsOn="True"
+                                                  Toggled="SetupUpdateOnStartToggle_Toggled"
+                                                  Style="{StaticResource ModernToggleStyle}"/>
+                                </Grid>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Quick tab columns" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Tiles per row on the Quick tab"
+                                                   FontSize="11" Foreground="#888888" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <ComboBox Style="{StaticResource ModernComboBoxStyle}" x:Name="SetupQuickColumnsComboBox"
+                                              Grid.Column="1"
+                                              Width="130"
+                                              VerticalAlignment="Center"
+                                              SelectionChanged="SetupQuickColumnsComboBox_SelectionChanged">
+                                        <ComboBoxItem Content="3"/>
+                                        <ComboBoxItem Content="4" IsSelected="True"/>
+                                        <ComboBoxItem Content="5"/>
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Done: dismisses the Setup tab (overrides auto-show and the
+                             "Show Setup tab" toggle until the user re-enables it). -->
+                        <Button x:Name="SetupDoneButton"
+                                Content="Done"
+                                Click="SetupDone_Click"
+                                HorizontalAlignment="Stretch"
+                                Margin="0,10,0,0"
+                                Padding="0,10"
+                                FontSize="14"
+                                Background="#3E434B"
+                                Foreground="#FFFFFF"
+                                BorderBrush="#6B7584"
+                                BorderThickness="1"
+                                CornerRadius="6"/>
                     </StackPanel>
                 </ScrollViewer>
 
@@ -683,6 +801,7 @@
                                                FontWeight="SemiBold"
                                                Foreground="#F0F0F0"/>
                                     <TextBlock x:Name="QuickGoTweaksSubtitleText"
+                                               TextWrapping="Wrap"
                                                Text="Tap to install"
                                                FontSize="11"
                                                Foreground="#A0A0A0"/>
@@ -731,7 +850,12 @@
                         </Border>
 
                         <!-- Dynamic Tiles Container - tiles generated in code-behind -->
-                        <StackPanel x:Name="QuickSettingsTilesContainer"/>
+                        <!-- Projection = edge-row fallback; within the grid the tiles
+                             get EXPLICIT XYFocusUp/Down wiring at build time (see
+                             WireTileGridXYFocus) so Up/Down always stays in-column. -->
+                        <StackPanel x:Name="QuickSettingsTilesContainer"
+                                    XYFocusUpNavigationStrategy="Projection"
+                                    XYFocusDownNavigationStrategy="Projection"/>
 
                         <!-- Customize Button -->
                         <Button x:Name="QuickSettingsCustomizeButton"
@@ -884,7 +1008,16 @@
                                 </Border>
 
                                 <!-- Sortable Tile Grid - generated in code-behind -->
-                                <StackPanel x:Name="TileSortableGrid"/>
+                                <!-- Projection (not the ScrollViewer's inherited
+                                     NavigationDirectionDistance): with the distance
+                                     strategy every tile in the next row ties on the
+                                     vertical axis and the tie-break picks the FIRST
+                                     tile of the row; Projection keeps column
+                                     alignment so Down/Up moves to the tile directly
+                                     below/above (field report 2026-07-30). -->
+                                <StackPanel x:Name="TileSortableGrid"
+                                            XYFocusUpNavigationStrategy="Projection"
+                                            XYFocusDownNavigationStrategy="Projection"/>
 
                                 <!-- Selected tile indicator -->
                                 <Border x:Name="SelectedTileIndicator"
@@ -2807,10 +2940,10 @@
                                                FontSize="11"
                                                Foreground="#9AA0A6">
                                         <Run FontWeight="SemiBold" Foreground="#CFD2D6" Text="Windows"/>
-                                        <Run Text=" — uses the OS adaptive brightness service (ADAPTBRIGHT). Slow, opaque, single hard-coded curve, no learning."/>
+                                        <Run Text=": uses the OS adaptive brightness service (ADAPTBRIGHT). Slow, opaque, single hard-coded curve, no learning."/>
                                         <LineBreak/>
                                         <Run FontWeight="SemiBold" Foreground="#CFD2D6" Text="Helper (learns)"/>
-                                        <Run Text=" — reads the ALS directly. One-Euro-filtered lux signal, log lux → brightness curve, sustained-change requirement before reacting (won't twitch on transient flashes), direction-aware response (brightens quickly when entering a darker space, dims slowly to avoid flicker), smooth eased transitions instead of stepped jumps, lux-ratio override hold (your manual adjustment sticks until ambient changes by 2×). Each time you nudge the slider, the helper learns your preferred offset for that ambient range (six log-spaced lux buckets) and biases future predictions toward what you picked. Switching to Helper turns Windows ADAPTBRIGHT off so the two don't fight."/>
+                                        <Run Text=": reads the ALS directly. One-Euro-filtered lux signal, log lux → brightness curve, sustained-change requirement before reacting (won't twitch on transient flashes), direction-aware response (brightens quickly when entering a darker space, dims slowly to avoid flicker), smooth eased transitions instead of stepped jumps, lux-ratio override hold (your manual adjustment sticks until ambient changes by 2×). Each time you nudge the slider, the helper learns your preferred offset for that ambient range (six log-spaced lux buckets) and biases future predictions toward what you picked. Switching to Helper turns Windows ADAPTBRIGHT off so the two don't fight."/>
                                     </TextBlock>
                                 </StackPanel>
                             </StackPanel>
@@ -2914,7 +3047,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                         <TextBlock Text="Fluid Motion Frames" Style="{StaticResource CardTitleStyle}"/>
-                                        <TextBlock Text="Frame generation — global setting; AMD Adrenalin per-game profiles override this"
+                                        <TextBlock Text="Frame generation (global setting); AMD Adrenalin per-game profiles override this"
                                                    Style="{StaticResource CardCaptionStyle}"
                                                    TextWrapping="Wrap"/>
                                     </StackPanel>
@@ -4984,7 +5117,7 @@
                                                 <StackPanel>
                                                     <TextBlock Text="Live gyro readings" FontSize="12" Foreground="#AAAAAA" Margin="0,0,0,4"/>
                                                     <TextBlock x:Name="ViiperStickGyroLiveReadingsText"
-                                                               Text="(no data — check that CE is enabled and gyro is active)"
+                                                               Text="(no data: check that CE is enabled and gyro is active)"
                                                                FontSize="11" FontFamily="Consolas" Foreground="#7FBFFF"
                                                                TextWrapping="Wrap"/>
                                                 </StackPanel>
@@ -5120,7 +5253,7 @@
                                             <ComboBoxItem Content="Open Xbox Game Bar (Win+G)" Tag="GameBar"/>
                                         </ComboBox>
                                         <TextBlock x:Name="ViiperLegionLDisabledHint"
-                                                   Text="Legion L is disabled in Special Remapping — set it to &quot;Guide&quot; to route the Xbox button through the emulated device."
+                                                   Text="Legion L is disabled in Special Remapping. Set it to &quot;Guide&quot; to route the Xbox button through the emulated device."
                                                    FontSize="11"
                                                    Foreground="#FFB060"
                                                    TextWrapping="Wrap"
@@ -5182,7 +5315,7 @@
                                                 <TextBlock Text="Mirror emulated lightbar to stick lights"
                                                            FontSize="13"
                                                            Foreground="#CCCCCC"/>
-                                                <TextBlock Text="DualShock 4 / DualSense Edge only — when on, game-driven LED color overrides the picker color you chose for the Legion Go sticks. Off keeps your saved stick color."
+                                                <TextBlock Text="DualShock 4 / DualSense Edge only. When on, game-driven LED color overrides the picker color you chose for the Legion Go sticks. Off keeps your saved stick color."
                                                            FontSize="11"
                                                            Foreground="#888888"
                                                            TextWrapping="Wrap"
@@ -6298,6 +6431,19 @@
                                                 <!-- CPU Info -->
                                                 <TextBlock x:Name="PawnIOCpuInfoText" Text="CPU: Not detected" FontSize="12" Foreground="#A0A0A0" Margin="0,0,0,8"/>
 
+                                                <!-- Live PM table readout -->
+                                                <Grid Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="SMU PM Table (live)" FontSize="13" Foreground="#FFFFFF" VerticalAlignment="Center"/>
+                                                    <Button Grid.Column="1" Content="Refresh" Height="28" FontSize="11" Click="PawnIOPmSnapshotRefresh_Click"/>
+                                                </Grid>
+                                                <TextBlock x:Name="PawnIOPmTableText" Text="Press Refresh to read"
+                                                           FontSize="11" Foreground="#A0C8A0" FontFamily="Consolas"
+                                                           TextWrapping="Wrap" Margin="0,0,0,8"/>
+
                                                 <!-- Curve Optimizer All -->
                                                 <Grid Margin="0,0,0,8">
                                                     <Grid.ColumnDefinitions>
@@ -6459,7 +6605,7 @@
                                                    Foreground="#FFFFFF"
                                                    VerticalAlignment="Center"/>
                                         <TextBlock x:Name="AboutVersionText"
-                                                   Text="0.3.98.0"
+                                                   Text=""
                                                    FontSize="14"
                                                    Foreground="#4CAF50"
                                                    FontWeight="SemiBold"
@@ -7106,8 +7252,147 @@
                               BringIntoViewOnFocusChange="True">
                     <StackPanel Padding="16,8,16,16">
 
+                        <!-- Legion Go S device settings (documented Go S firmware protocol).
+                             Visible only when the detected device is a Go S. -->
+                        <Border x:Name="GoSSettingsCard" Style="{StaticResource CardStyle}" Visibility="Collapsed">
+                            <StackPanel>
+                                <TextBlock Text="Legion Go S" Style="{StaticResource CardTitleStyle}"/>
+                                <TextBlock Text="Device settings for the Go S controller firmware"
+                                           Style="{StaticResource CardCaptionStyle}" TextWrapping="Wrap"/>
+
+                                <!-- Unibody device: one image, and the MCU/firmware
+                                     line the Go S reports just like the detachable
+                                     models do. -->
+                                <Image Source="ms-appx:///Assets/LegionGoSController.svg"
+                                       MaxHeight="96"
+                                       Stretch="Uniform"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,12,0,0"/>
+                                <TextBlock x:Name="GoSDeviceInfoText"
+                                           Text="Reading device info..."
+                                           FontSize="11"
+                                           Foreground="#888888"
+                                           HorizontalAlignment="Center"
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           Margin="0,8,0,0"/>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Polling rate" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Higher = lower latency, more battery drain" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <ComboBox Style="{StaticResource ModernComboBoxStyle}" x:Name="GoSPollRateComboBox" Grid.Column="1" Width="130" VerticalAlignment="Center">
+                                        <ComboBoxItem Content="125 Hz" Tag="0"/>
+                                        <ComboBoxItem Content="250 Hz" Tag="1"/>
+                                        <ComboBoxItem Content="500 Hz" Tag="2"/>
+                                        <ComboBoxItem Content="1000 Hz" Tag="3"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="D-pad mode" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="4-way blocks diagonals (fighting games)" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <ComboBox Style="{StaticResource ModernComboBoxStyle}" x:Name="GoSDpadModeComboBox" Grid.Column="1" Width="130" VerticalAlignment="Center">
+                                        <ComboBoxItem Content="8-way" Tag="0"/>
+                                        <ComboBoxItem Content="4-way" Tag="1"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Touchpad" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Disable if your palm keeps hitting it" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="GoSTouchpadToggle" Grid.Column="1" IsOn="True" Style="{StaticResource ModernToggleStyle}"/>
+                                </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Touchpad vibration" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Haptic buzz on tap and click" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="GoSTouchpadVibrationToggle" Grid.Column="1" IsOn="True" Style="{StaticResource ModernToggleStyle}"/>
+                                </Grid>
+
+                                <!-- Controller rumble test (validates the 0x04 report) -->
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Controller rumble" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Tap to test (experimental)" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Content="Test" Height="32" FontSize="12" Click="GoSTestRumble_Click"/>
+                                </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Touchpad mode" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Relative moves the cursor like a laptop touchpad; absolute maps 1:1" FontSize="11" Foreground="#888888" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <ComboBox Style="{StaticResource ModernComboBoxStyle}" x:Name="GoSTouchpadModeComboBox" Grid.Column="1" Width="130" VerticalAlignment="Center">
+                                        <ComboBoxItem Content="Relative" Tag="0"/>
+                                        <ComboBoxItem Content="Absolute" Tag="1"/>
+                                    </ComboBox>
+                                </Grid>
+
+                                
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Gyro sensor" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="IMU master enable" FontSize="11" Foreground="#888888"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="GoSImuToggle" Grid.Column="1" IsOn="True" Style="{StaticResource ModernToggleStyle}"/>
+                                </Grid>
+
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="Gyro passthrough (experimental)" FontSize="14" Foreground="#FFFFFF"/>
+                                        <TextBlock Text="Streams raw motion data into the gamepad report. Leave off unless testing."
+                                                   FontSize="11" Foreground="#888888" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="GoSImuBypassToggle" Grid.Column="1" IsOn="False" Style="{StaticResource ModernToggleStyle}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+
                         <!-- Controller Status Card -->
-                        <Border Style="{StaticResource CardStyle}">
+                        <Border x:Name="LegionControllerHalvesCard" Style="{StaticResource CardStyle}">
                             <StackPanel>
                                 <!-- Left Controller / Device Glyph / Right Controller, flanking row.
                                      All three boxes share the same height; the middle box carries the
@@ -7255,7 +7540,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Firmware" FontSize="11" Foreground="#888888"/>
                                         <TextBlock Grid.Column="1" x:Name="LegionControllerFirmwareText"
-                                                   Text="—" FontSize="11" Foreground="#FFFFFF"
+                                                   Text="-" FontSize="11" Foreground="#FFFFFF"
                                                    HorizontalAlignment="Right"/>
                                     </Grid>
 
@@ -7266,7 +7551,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="MCU" FontSize="11" Foreground="#888888"/>
                                         <TextBlock Grid.Column="1" x:Name="LegionControllerMcuFirmwareText"
-                                                   Text="—" FontSize="11" Foreground="#FFFFFF"
+                                                   Text="-" FontSize="11" Foreground="#FFFFFF"
                                                    HorizontalAlignment="Right"/>
                                     </Grid>
 
@@ -7278,7 +7563,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Stick light" FontSize="11" Foreground="#888888"/>
                                         <TextBlock Grid.Column="1" x:Name="LegionControllerLightText"
-                                                   Text="—" FontSize="11" Foreground="#FFFFFF"
+                                                   Text="-" FontSize="11" Foreground="#FFFFFF"
                                                    HorizontalAlignment="Right" Margin="0,0,8,0"/>
                                         <Border Grid.Column="2" x:Name="LegionControllerLightSwatch"
                                                 Width="14" Height="14" CornerRadius="3"
@@ -7293,7 +7578,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Vibration" FontSize="11" Foreground="#888888"/>
                                         <TextBlock Grid.Column="1" x:Name="LegionControllerVibrationText"
-                                                   Text="—" FontSize="11" Foreground="#FFFFFF"
+                                                   Text="-" FontSize="11" Foreground="#FFFFFF"
                                                    HorizontalAlignment="Right"/>
                                     </Grid>
 
@@ -7304,7 +7589,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Grid.Column="0" Text="Touchpad" FontSize="11" Foreground="#888888"/>
                                         <TextBlock Grid.Column="1" x:Name="LegionControllerTouchpadText"
-                                                   Text="—" FontSize="11" Foreground="#FFFFFF"
+                                                   Text="-" FontSize="11" Foreground="#FFFFFF"
                                                    HorizontalAlignment="Right"/>
                                     </Grid>
                                 </StackPanel>
@@ -8804,7 +9089,7 @@
                                                   Grid.Column="1"
                                                   Style="{StaticResource ModernComboBoxStyle}"
                                                   SelectionChanged="ScrollActionComboBox_SelectionChanged">
-                                            <ComboBoxItem Content="Disabled" IsSelected="True"/>
+                                            <ComboBoxItem Content="Normal scrolling" IsSelected="True"/>
                                             <ComboBoxItem Content="Xbox Guide"/>
                                             <ComboBoxItem Content="Keyboard Shortcut"/>
                                             <ComboBoxItem Content="Run Command"/>
@@ -9296,7 +9581,7 @@
                                             HorizontalAlignment="Stretch"
                                             Click="LegionCalibrateGyroButton_Click"/>
                                     <TextBlock x:Name="LegionCalibrateGyroStatus"
-                                               Text="Hold the controllers still and press the button — bias is captured by the controller firmware."
+                                               Text="Hold the controllers still and press the button. Bias is captured by the controller firmware."
                                                FontSize="11"
                                                Foreground="#888888"
                                                TextWrapping="Wrap"
@@ -9611,6 +9896,13 @@
                                                       StrokeDashArray="4,2"
                                                       Opacity="0.7"/>
 
+                                            <!-- Lowest speed the fan can run (only with the override) -->
+                                            <Polyline x:Name="FanLowestSpeedLine"
+                                                      Stroke="#C0C8D0"
+                                                      StrokeThickness="1.5"
+                                                      StrokeDashArray="2,2"
+                                                      Visibility="Collapsed"/>
+
                                             <!-- The curve line -->
                                             <Polyline x:Name="FanCurvePolyline"
                                                       Stroke="#00AAFF"
@@ -9686,6 +9978,10 @@
                                         <TextBlock x:Name="CurrentTempPrefixLabel" Text="Fan Sensor Temp: " FontSize="12" Foreground="#999999"/>
                                         <TextBlock x:Name="CurrentTempLabel" Text="--°C" FontSize="12" Foreground="#FF8800" FontWeight="SemiBold"/>
                                     </StackPanel>
+
+                                    <TextBlock x:Name="FanLowestSpeedText" FontSize="11" Foreground="#A0A0A0"
+                                               TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"
+                                               Text="Dotted line: lowest fan speed, about 1,500 RPM. Points from 11% up to the line run at that speed. Below 11% the fan is off."/>
 
                                     <!-- EC Floor legend — only meaningful when firmware drives the
                                          fan, so collapse it when the EC override loop is active. -->
@@ -9795,11 +10091,11 @@
                                             <RowDefinition Height="Auto"/>
                                         </Grid.RowDefinitions>
                                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Machine type" FontSize="13" Foreground="#AAAAAA"/>
-                                        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="DriverUpdatesMachineType" Text="—" FontSize="13" Foreground="#E0E0E0"/>
+                                        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="DriverUpdatesMachineType" Text="-" FontSize="13" Foreground="#E0E0E0"/>
                                         <TextBlock Grid.Row="1" Grid.Column="0" Text="Model" FontSize="13" Foreground="#AAAAAA" Margin="0,4,0,0"/>
-                                        <TextBlock Grid.Row="1" Grid.Column="1" x:Name="DriverUpdatesModel" Text="—" FontSize="13" Foreground="#E0E0E0" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        <TextBlock Grid.Row="1" Grid.Column="1" x:Name="DriverUpdatesModel" Text="-" FontSize="13" Foreground="#E0E0E0" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                         <TextBlock Grid.Row="2" Grid.Column="0" Text="Installed BIOS" FontSize="13" Foreground="#AAAAAA" Margin="0,4,0,0"/>
-                                        <TextBlock Grid.Row="2" Grid.Column="1" x:Name="DriverUpdatesBios" Text="—" FontSize="13" Foreground="#E0E0E0" Margin="0,4,0,0"/>
+                                        <TextBlock Grid.Row="2" Grid.Column="1" x:Name="DriverUpdatesBios" Text="-" FontSize="13" Foreground="#E0E0E0" Margin="0,4,0,0"/>
                                     </Grid>
 
                                     <!-- Actions row -->
@@ -9898,6 +10194,8 @@
                                 </StackPanel>
                             </StackPanel>
                         </Border>
+
+                        
 
                     </StackPanel>
                 </ScrollViewer>
@@ -10464,11 +10762,18 @@
                         Visibility="Visible"
                         CornerRadius="0"
                         Margin="0,0,0,0">
-                    <TextBlock x:Name="ConnectionStatusText"
-                               Text="Loading..."
-                               Foreground="White"
-                               FontSize="12"
-                               HorizontalAlignment="Center"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ConnectionStatusText"
+                                   Text="Loading..." TextWrapping="Wrap"
+                                   Foreground="White" FontSize="12"
+                                   VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        <Button x:Name="RetryHelperButton" Grid.Column="1" Content="Retry"
+                                Visibility="Collapsed" Click="RetryHelper_Click"/>
+                    </Grid>
                 </Border>
 
                 <!-- Update Available Banner - appears below connection banner when update is found -->
@@ -10486,6 +10791,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="UpdateAvailableText"
+                                   TextWrapping="Wrap"
                                    Text="Update Available: v0.0.0"
                                    Foreground="White"
                                    FontSize="12"

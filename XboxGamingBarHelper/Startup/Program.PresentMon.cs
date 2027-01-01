@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading.Tasks;
 using NLog;
 using XboxGamingBarHelper.PresentMon;
 
@@ -68,6 +69,49 @@ namespace XboxGamingBarHelper
             }
         }
 
+        private static string QueryEtwSessions()
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "logman.exe",
+                Arguments = "query -ets",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            using (var p = System.Diagnostics.Process.Start(psi))
+            {
+                p.BeginErrorReadLine();
+                var readTask = p.StandardOutput.ReadToEndAsync();
+                if (!p.WaitForExit(5000))
+                {
+                    try { p.Kill(); } catch { }
+                    throw new TimeoutException("logman query -ets timed out");
+                }
+                if (p.ExitCode != 0) throw new IOException($"logman query -ets exit={p.ExitCode}");
+                if (!readTask.Wait(1000)) throw new TimeoutException("logman query output timed out");
+                if (string.IsNullOrWhiteSpace(readTask.Result)) throw new IOException("logman query returned no output");
+                return readTask.Result;
+            }
+        }
+
+        internal static string DescribePresentMonSession(string sessionName)
+        {
+            try
+            {
+                bool found = false;
+                int count = 0;
+                foreach (string name in PresentMonCli.ParseSessionNames(QueryEtwSessions()))
+                {
+                    count++;
+                    if (name.Equals(sessionName, StringComparison.OrdinalIgnoreCase)) found = true;
+                }
+                return $"etwPresent={found} goTweaksSessions={count}";
+            }
+            catch (Exception ex) { return $"etwPresent=unknown ({ex.Message})"; }
+        }
+
         /// <summary>
         /// Shell logman.exe to enumerate realtime ETW sessions and stop any
         /// whose name starts with "GoTweaks_PMon_". These leak when PresentMon
@@ -77,29 +121,9 @@ namespace XboxGamingBarHelper
         {
             try
             {
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = "logman.exe",
-                    Arguments = "query -ets",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                string output;
-                using (var p = System.Diagnostics.Process.Start(psi))
-                {
-                    output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(5000);
-                }
                 int stopped = 0;
-                foreach (var rawLine in output.Split('\n'))
+                foreach (string name in PresentMonCli.ParseSessionNames(QueryEtwSessions()))
                 {
-                    string line = rawLine.Trim();
-                    if (!line.StartsWith("GoTweaks_PMon_", StringComparison.OrdinalIgnoreCase)) continue;
-                    // Line shape: "GoTweaks_PMon_<pid>_<ticks>          Trace                       Running"
-                    int sp = line.IndexOf(' ');
-                    string name = sp > 0 ? line.Substring(0, sp) : line;
                     try
                     {
                         var stopPsi = new System.Diagnostics.ProcessStartInfo
@@ -113,25 +137,32 @@ namespace XboxGamingBarHelper
                         };
                         using (var sp2 = System.Diagnostics.Process.Start(stopPsi))
                         {
-                            sp2.WaitForExit(3000);
-                            if (sp2.ExitCode == 0)
+                            sp2.BeginOutputReadLine();
+                            sp2.BeginErrorReadLine();
+                            bool stoppedExited = sp2.WaitForExit(3000);
+                            if (!stoppedExited)
+                            {
+                                try { sp2.Kill(); } catch { }
+                                Logger.Warn($"PresentMon: logman stop {name} timed out");
+                            }
+                            else if (sp2.ExitCode == 0)
                             {
                                 Logger.Info($"PresentMon: stopped orphan ETW session {name}");
                                 stopped++;
                             }
                             else
                             {
-                                Logger.Debug($"PresentMon: logman stop {name} exit={sp2.ExitCode}");
+                                Logger.Warn($"PresentMon: logman stop {name} exit={sp2.ExitCode}");
                             }
                         }
                     }
-                    catch (Exception ex) { Logger.Debug($"PresentMon: stop {name} threw {ex.Message}"); }
+                    catch (Exception ex) { Logger.Warn($"PresentMon: stop {name} threw {ex.Message}"); }
                 }
                 if (stopped > 0) Logger.Info($"PresentMon: cleaned {stopped} orphan ETW session(s)");
             }
             catch (Exception ex)
             {
-                Logger.Debug($"PresentMon: ETW session cleanup threw {ex.GetType().Name}: {ex.Message}");
+                Logger.Warn($"PresentMon: ETW session cleanup threw {ex.GetType().Name}: {ex.Message}");
             }
         }
 
@@ -152,9 +183,17 @@ namespace XboxGamingBarHelper
             catch { return null; }
         }
 
+        // ETW timeouts and dispatch adapted from Alexander Daniels (MIT fork, b1a24505).
+        private static readonly object _presentMonDispatchGate = new object();
+        private static bool _presentMonWorkerRunning;
+        private static bool _presentMonHasPending;
+        private static int _presentMonPendingPid;
+        private static string _presentMonPendingExeName;
+
         /// <summary>
-        /// Called from RunningGame_PropertyChanged. Wrapped in try/catch so the profile
-        /// handler critical path is never affected by PresentMon faults.
+        /// Called from RunningGame_PropertyChanged. Coalesces and dispatches PresentMon
+        /// start/stop onto a serialized background worker so the helper main loop and
+        /// profile handler critical path never block on subprocess or ETW teardown.
         /// </summary>
         private static void OnRunningGameChangedForPresentMon()
         {
@@ -163,26 +202,64 @@ namespace XboxGamingBarHelper
             {
                 var rg = systemManager?.RunningGame;
                 if (rg == null) return;
-                if (rg.Value.IsValid())
+                var game = rg.Value;
+                int pid = game.IsValid() ? game.ProcessId : 0;
+                string path = pid > 0 ? game.GameId.Path : null;
+                string exeName = !string.IsNullOrEmpty(path) ? Path.GetFileName(path) : null;
+
+                lock (_presentMonDispatchGate)
                 {
-                    int pid = rg.Value.ProcessId;
-                    string path = rg.Value.GameId.Path;
-                    string exeName = !string.IsNullOrEmpty(path) ? Path.GetFileName(path) : null;
-                    if (pid > 0)
+                    _presentMonPendingPid = pid;
+                    _presentMonPendingExeName = exeName;
+                    _presentMonHasPending = true;
+                    if (!_presentMonWorkerRunning)
                     {
-                        _presentMonRunner.Start(pid, exeName);
-                        _vrrProbe?.Start();
+                        _presentMonWorkerRunning = true;
+                        _ = Task.Run(DrainPresentMonDispatchLoop);
                     }
-                }
-                else
-                {
-                    _presentMonRunner.Stop("game stopped");
-                    _vrrProbe?.Stop();
                 }
             }
             catch (Exception ex)
             {
                 Logger.Debug($"PresentMon: OnRunningGameChanged threw {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        private static void DrainPresentMonDispatchLoop()
+        {
+            while (true)
+            {
+                int pid;
+                string exeName;
+                lock (_presentMonDispatchGate)
+                {
+                    if (!_presentMonHasPending)
+                    {
+                        _presentMonWorkerRunning = false;
+                        return;
+                    }
+                    pid = _presentMonPendingPid;
+                    exeName = _presentMonPendingExeName;
+                    _presentMonHasPending = false;
+                }
+
+                try
+                {
+                    if (pid > 0)
+                    {
+                        _presentMonRunner?.Start(pid, exeName);
+                        _vrrProbe?.Start();
+                    }
+                    else
+                    {
+                        _presentMonRunner?.Stop("game stopped");
+                        _vrrProbe?.Stop();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Debug($"PresentMon: DrainPresentMonDispatchLoop threw {ex.GetType().Name}: {ex.Message}");
+                }
             }
         }
     }

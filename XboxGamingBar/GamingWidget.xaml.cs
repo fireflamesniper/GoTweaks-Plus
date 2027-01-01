@@ -720,9 +720,8 @@ namespace XboxGamingBar
         // field case). After a few strikes the watcher escalates to a force-launch,
         // whose startup-side takeover kills the wedged incumbent and replaces it.
         private int heartbeatWatcherFailedRetries = 0;
-        // Consecutive watcher ticks with a FROZEN heartbeat while disconnected — the
-        // complementary wedge (main loop dead, or process gone without cleanup).
-        private int heartbeatWatcherStaleTicks = 0;
+        private HelperRelaunch heartbeatRelaunch;
+        private int pipeRetryGeneration;
 
         // Hotkey watchers for Xbox controller button combos
         private XboxGameBarHotkeyWatcher hotkeyMenuA = null;
@@ -899,6 +898,16 @@ namespace XboxGamingBar
         private readonly LegionRightTriggerStartProperty legionRightTriggerStart;
         private readonly LegionRightTriggerEndProperty legionRightTriggerEnd;
         private readonly LegionHairTriggersProperty legionHairTriggers;
+
+        // Legion Go S device settings (Legion tab card, Go S only)
+        private readonly IntTagComboProperty goSPollRate;
+        private readonly IntTagComboProperty goSDpadMode;
+        private readonly WidgetToggleProperty goSTouchpadEnabled;
+        private readonly WidgetToggleProperty goSTouchpadVibration;
+        private readonly IntTagComboProperty goSTouchpadMode;
+        private readonly WidgetToggleProperty goSImuEnabled;
+        private readonly WidgetToggleProperty goSImuBypass;
+        private readonly GoSDeviceInfoWidgetProperty goSDeviceInfo;
 
         // Touchpad vibration property (GLOBAL setting)
         private readonly LegionTouchpadVibrationProperty legionTouchpadVibration;
@@ -1371,6 +1380,10 @@ namespace XboxGamingBar
             isLoadingProfileSettings = true;
             // Prevent TDP limits slider events from saving during XAML initialization
             isLoadingTDPLimits = true;
+            // Ignore XAML defaults until each settings loader finishes. A queued
+            // AutoTDP debounce would otherwise write the defaults after restore.
+            isLoadingAutoTDPSettings = true;
+            isLoadingStickyTDPSettings = true;
             // Prevent controller profile events from saving during XAML initialization
             // This MUST be set before InitializeComponent() to prevent button ComboBox events
             // from overwriting stored button mappings with defaults
@@ -1398,12 +1411,10 @@ namespace XboxGamingBar
             Logger.Info("Registered Loaded and Unloaded event handlers.");
 
             // Register for LT/RT tab navigation (PreviewKeyDown to intercept before scrolling).
-            // PreviewKeyUp is used to clear the press-edge state so the next press advances
-            // exactly one tab — without it, holding a trigger would cycle tabs continuously.
             this.PreviewKeyDown += GamingWidget_PreviewKeyDown;
             this.PreviewKeyUp += GamingWidget_PreviewKeyUp;
             // Analog LT/RT poll: soft-press tab cycling (the key events above only fire
-            // near a full pull). One tab per pull; shares the key handler's latches.
+            // near a full pull). One tab per pull.
             StartAnalogTriggerPoll();
             // Vertical end-stops for gamepad navigation: keep focus from escaping the
             // active tab's content at the bottom, and route top-exits to the active tab.
@@ -1431,11 +1442,6 @@ namespace XboxGamingBar
             LoadTabSettings();
             // Deterministic D-pad L/R between pills via explicit XYFocus targets.
             UpdateNavPillXYFocus();
-            // Clear any latched LT/RT "held" state whenever the widget regains focus.
-            // HidHide CyclePort during emulation setup can hide the physical pad while
-            // a trigger was physically pressed; the KeyUp never arrives so the widget
-            // thinks the trigger is still down. Refreshing on focus is a clean escape.
-            this.GotFocus += (s, args) => ResetTriggerTabNavState();
 
             var propertiesTimer = Stopwatch.StartNew();
             tdp = new TDPProperty(4, TDPSlider, this);
@@ -1636,6 +1642,23 @@ namespace XboxGamingBar
             legionRightTriggerStart = new LegionRightTriggerStartProperty(LegionRightTriggerStartSlider, this);
             legionRightTriggerEnd = new LegionRightTriggerEndProperty(LegionRightTriggerEndSlider, this);
             legionHairTriggers = new LegionHairTriggersProperty(LegionHairTriggersToggle, this);
+
+            // Legion Go S device settings (defaults mirror the helper's persisted defaults)
+            goSPollRate = new IntTagComboProperty(3, Shared.Enums.Function.GoS_PollRate, GoSPollRateComboBox, this);
+            goSDpadMode = new IntTagComboProperty(0, Shared.Enums.Function.GoS_DpadMode, GoSDpadModeComboBox, this);
+            goSTouchpadEnabled = new WidgetToggleProperty(true, Shared.Enums.Function.GoS_TouchpadEnabled, GoSTouchpadToggle, this);
+            goSTouchpadVibration = new WidgetToggleProperty(true, Shared.Enums.Function.GoS_TouchpadVibration, GoSTouchpadVibrationToggle, this);
+            goSTouchpadMode = new IntTagComboProperty(0, Shared.Enums.Function.GoS_TouchpadMode, GoSTouchpadModeComboBox, this);
+            goSImuEnabled = new WidgetToggleProperty(true, Shared.Enums.Function.GoS_ImuEnabled, GoSImuToggle, this);
+            goSImuBypass = new WidgetToggleProperty(false, Shared.Enums.Function.GoS_ImuBypass, GoSImuBypassToggle, this);
+            goSDeviceInfo = new GoSDeviceInfoWidgetProperty();
+            goSDeviceInfo.SetInfoCallback(info =>
+            {
+                _ = Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () =>
+                {
+                    if (GoSDeviceInfoText != null) GoSDeviceInfoText.Text = string.IsNullOrEmpty(info) ? "-" : info;
+                });
+            });
 
             // Touchpad vibration property (GLOBAL setting)
             legionTouchpadVibration = new LegionTouchpadVibrationProperty(LegionTouchpadVibrationComboBox, this);
@@ -2023,6 +2046,14 @@ namespace XboxGamingBar
                 legionRightTriggerStart,
                 legionRightTriggerEnd,
                 legionHairTriggers,
+                goSPollRate,
+                goSDpadMode,
+                goSTouchpadEnabled,
+                goSTouchpadVibration,
+                goSTouchpadMode,
+                goSImuEnabled,
+                goSImuBypass,
+                goSDeviceInfo,
                 tdpMethod,
                 emulationBackend,
                 usbipInstalled,
@@ -2490,7 +2521,7 @@ namespace XboxGamingBar
                         if (LegionControllerMcuFirmwareText != null)
                         {
                             string fw = legionMcuFirmwareVersion?.Value;
-                            LegionControllerMcuFirmwareText.Text = string.IsNullOrEmpty(fw) ? "\u2014" : fw;
+                            LegionControllerMcuFirmwareText.Text = string.IsNullOrEmpty(fw) ? "-" : fw;
                         }
                     });
                 };
@@ -3493,7 +3524,7 @@ namespace XboxGamingBar
                 }
                 else
                 {
-                    row.Children.Add(new TextBlock { Text = "\u2014", FontSize = 12 });
+                    row.Children.Add(new TextBlock { Text = "-", FontSize = 12 });
                 }
                 row.Children.Add(new FontIcon
                 {
@@ -3833,7 +3864,7 @@ namespace XboxGamingBar
                 Logger.Info($"UpdateLegionControllerDeviceStatusDisplay: parsed fw={fw} le={lightEnabled} lm={lightMode} br={brightness} sp={speed} vb={vibration} tp={touchpad}");
 
                 if (LegionControllerFirmwareText != null)
-                    LegionControllerFirmwareText.Text = string.IsNullOrEmpty(fw) ? "—" : fw;
+                    LegionControllerFirmwareText.Text = string.IsNullOrEmpty(fw) ? "-" : fw;
 
                 if (LegionControllerLightText != null)
                 {
@@ -4661,7 +4692,12 @@ namespace XboxGamingBar
                             Logger.Info("OSPowerMode sync will be skipped - profile has OS Power Mode saved");
                         }
 
-                        await properties.Sync();
+                        if (!await properties.Sync())
+                        {
+                            // Nothing below may run on placeholder values. Reconnecting syncs again.
+                            if (osPowerMode != null) osPowerMode.SkipSync = false;
+                            return;
+                        }
                         Logger.Info("Property sync completed.");
 
                         // Update Legion Controller battery display after sync (values come from helper)
@@ -5028,7 +5064,17 @@ namespace XboxGamingBar
                 // Never suppress LegionPerformanceMode - always accept helper's current TDP mode
                 // The helper loads the correct mode from its profile on startup
 
-                await properties.Sync();
+                var sync = properties.Sync();
+                if (await Task.WhenAny(sync, Task.Delay(3000)) != sync)
+                {
+                    await Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal, () => ShowConnectionBanner(BannerState.Loading));
+                }
+                if (!await sync)
+                {
+                    // Everything after this saves or applies the synced values. Reconnecting runs it again.
+                    Logger.Warn("[PIPE] No values from the helper - leaving profiles unchanged");
+                    return;
+                }
                 Logger.Info("Property sync via pipe completed successfully.");
 
                 RegisterChillFPSHandlers();
@@ -5113,6 +5159,8 @@ namespace XboxGamingBar
                     // Without this, TDPValueText/CurrentTDPValueText show stale "Balanced mode" from XAML defaults
                     UpdateTDPSliderEnabledState();
                     Logger.Info($"[PIPE] Updated TDP slider enabled state after sync");
+                    // The mode handler ignores events that arrive before LegionGoDetected does.
+                    if (legionGoDetected?.Value == true) SyncFanCurvePresetComboToActiveMode();
                 });
 
                 // Send Quick Metrics and Screen Saver enabled states to helper (fire-and-forget)

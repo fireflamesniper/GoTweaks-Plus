@@ -67,6 +67,10 @@ namespace XboxGamingBar
                 Logger.Info($"GamingWidget_VisibleChanged: Visible={isVisible}, DisplayMode={sender?.GameBarDisplayMode.ToString() ?? "Unknown"}");
                 UpdateGameBarForegroundSignal("VisibleChanged");
 
+                // A hidden widget has nobody watching the metrics tiles — drop the
+                // helper's 1Hz sensor walk + push until it comes back.
+                UpdateMetricsConsumerState(widgetVisible: isVisible);
+
                 // Put gamepad focus on the active tab so the pad can navigate immediately on
                 // open — but only if nothing is focused yet, so we never steal focus from a
                 // user already interacting. Deferred so layout has settled first.
@@ -97,9 +101,14 @@ namespace XboxGamingBar
                         {
                             // Analog LT/RT poll only runs while the widget is visible.
                             StartAnalogTriggerPoll();
-                            // Default-tab preference applies on every open, BEFORE the
-                            // focus anchor so the anchor lands on the right pill.
-                            ApplyDefaultTabOnOpen();
+                            // One-time Setup-tab show wins over the default-tab
+                            // preference exactly once (first open after install/update);
+                            // afterwards the default tab applies on every open, BEFORE
+                            // the focus anchor so the anchor lands on the right pill.
+                            if (!ApplySetupTabFirstRun())
+                            {
+                                ApplyDefaultTabOnOpen();
+                            }
                             var focused = FocusManager.GetFocusedElement();
                             Logger.Info($"Open-anchor: focus was on {(focused == null ? "null" : focused.GetType().Name)}; anchoring to active nav item");
                             FocusActiveNavItem();

@@ -145,10 +145,25 @@ namespace XboxGamingBar
         /// Connects to the helper via Named Pipe.
         /// This works even when the helper is running elevated.
         /// </summary>
-        public static async Task<bool> ConnectPipeAsync(int timeoutMs = 5000)
+        public static Task<bool> ConnectPipeAsync(int timeoutMs = 5000)
+        {
+            lock (pipeConnectLock)
+            {
+                if (pipeConnectTask != null && !pipeConnectTask.IsCompleted) return pipeConnectTask;
+                if (IsConnected) return Task.FromResult(true);
+                return pipeConnectTask = ConnectPipeCoreAsync(timeoutMs);
+            }
+        }
+
+        private static readonly object pipeConnectLock = new object();
+        private static Task<bool> pipeConnectTask;
+
+        private static async Task<bool> ConnectPipeCoreAsync(int timeoutMs)
         {
             try
             {
+                Shared.Data.FunctionalProperty.ConnectionStart = DateTime.Now.Ticks;
+
                 // Dispose existing client if any
                 if (PipeClient != null)
                 {
@@ -196,11 +211,11 @@ namespace XboxGamingBar
         /// <summary>
         /// Sends a message and waits for a response via Named Pipe.
         /// </summary>
-        public static async Task<ValueSet> SendMessageAsync(ValueSet message)
+        public static async Task<ValueSet> SendMessageAsync(ValueSet message, int timeoutMs = 10000)
         {
             if (PipeClient?.IsConnected == true)
             {
-                return await PipeClient.SendRequestAsync(message);
+                return await PipeClient.SendRequestAsync(message, timeoutMs);
             }
 
             Logger.Warn("Cannot send message - pipe not connected");
@@ -534,7 +549,7 @@ namespace XboxGamingBar
                 else
                 {
                     session.Dispose();
-                    Logger.Warn($"Widget keep-alive extended execution DENIED ({reason}) — widget will suspend when no window is visible");
+                    Logger.Warn($"Widget keep-alive extended execution DENIED ({reason}) - widget will suspend when no window is visible");
                 }
             }
             catch (Exception ex)
@@ -545,7 +560,7 @@ namespace XboxGamingBar
 
         private void WidgetKeepAliveSession_Revoked(object sender, ExtendedExecutionRevokedEventArgs args)
         {
-            Logger.Warn($"Widget keep-alive extended execution revoked: {args.Reason} — widget may suspend until re-granted");
+            Logger.Warn($"Widget keep-alive extended execution revoked: {args.Reason} - widget may suspend until re-granted");
             try { widgetKeepAliveSession?.Dispose(); } catch { }
             widgetKeepAliveSession = null;
         }

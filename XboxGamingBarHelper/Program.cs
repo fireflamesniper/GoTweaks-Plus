@@ -205,7 +205,10 @@ namespace XboxGamingBarHelper
         /// </summary>
         private static string heartbeatFilePath;
         private static DateTime lastHeartbeatWrite = DateTime.MinValue;
-        private const int HeartbeatIntervalMs = 2000;
+        // 5s: the widget's freeze detector needs 5 consecutive same-mtime polls at
+        // 3s spacing (~15s) before it acts; 5s writes produce at most 2, so the
+        // margin holds while the per-second disk write drops to one per 5s.
+        private const int HeartbeatIntervalMs = 5000;
 
         /// <summary>
         /// Helper version string for widget to detect version mismatch after updates
@@ -287,6 +290,10 @@ namespace XboxGamingBarHelper
                 Directory.CreateDirectory(logDir);
 
                 // Set the NLog GDC variable
+                // The launcher and setup still run while the helper starts. Only one process can keep
+                // the file open, and the helper lost its first seconds of log to them.
+                if (!ElevationBootstrapper.IsRunningAsAdmin() || Environment.GetCommandLineArgs().Length > 1)
+                    NLog.GlobalDiagnosticsContext.Set("LogSuffix", "_launcher");
                 NLog.GlobalDiagnosticsContext.Set("LogDirectory", logDir);
 
                 // Force NLog to reconfigure to pick up the new LogDirectory
@@ -323,16 +330,21 @@ namespace XboxGamingBarHelper
                 args.Contains("--export-profiles") ||
                 args.Contains("--setup") ||
                 args.Contains("--uninstall"));
+            if (!isOneShotMode && Environment.UserInteractive && !ElevationBootstrapper.IsRunningAsAdmin())
+                Services.LauncherMarker.Set(Process.GetCurrentProcess().Id);
+
+            long recoveryCutoff = 0;
             if (!isOneShotMode && AnotherHelperIsAlive())
             {
                 // A peer is alive. It may be a healthy running helper (we should exit) OR an old
                 // instance mid-shutdown after a kill/update/restart (we should wait for it to go,
                 // then take over). The widget relaunches on pipe-disconnect, so this path is hit
                 // during the dying helper's shutdown window — exiting immediately there left the
-                // user with no helper; racing it spawned two. Wait up to ~5s for the peer to exit,
+                // user with no helper; racing it spawned two. Wait for the peer to exit, longer
+                // than an exit may take (ExitDeadlineMs): its pipe can answer until the end,
                 // re-checking, before giving up. (issue #81 — two helpers racing for the pipe.)
                 bool peerGone = false;
-                for (int i = 0; i < 10; i++)
+                for (int i = 0; i < ExitDeadlineMs / 500 + 4; i++)
                 {
                     System.Threading.Thread.Sleep(500);
                     if (!AnotherHelperIsAlive()) { peerGone = true; break; }
@@ -345,15 +357,33 @@ namespace XboxGamingBarHelper
                     // the widget permanently disconnected, and exiting here would make
                     // every future launch die at this gate until Task Manager.
                     bool wedged = !IsSetupInProgress() && !IncumbentPipeResponds(2000);
-                    if (!wedged)
+
+                    // Taking over costs the user a UAC prompt, so give a helper that is only
+                    // slow to exit more time first (seen: over 20 s during an update).
+                    if (wedged && !ElevationBootstrapper.IsRunningAsAdmin())
+                    {
+                        Logger.Info("Peer helper does not answer. Waiting up to 30 s for it to exit.");
+                        for (int i = 0; i < 60 && !peerGone; i++)
+                        {
+                            System.Threading.Thread.Sleep(500);
+                            peerGone = !AnotherHelperIsAlive(log: false);
+                        }
+                        wedged = !peerGone && !IsSetupInProgress() && !IncumbentPipeResponds(2000);
+                    }
+
+                    if (peerGone)
+                    {
+                        Logger.Info("Peer helper exited during the longer wait - proceeding with startup.");
+                    }
+                    else if (!wedged)
                     {
                         Logger.Warn("Another XboxGamingBarHelper.exe is still running after wait. Exiting to prevent duplicate.");
                         LogManager.Flush();
                         return;
                     }
-                    if (ElevationBootstrapper.IsRunningAsAdmin())
+                    else if (ElevationBootstrapper.IsRunningAsAdmin())
                     {
-                        Logger.Warn("Peer helper is alive but its pipe is unreachable — assuming wedged; killing it and taking over.");
+                        Logger.Warn("Peer helper is alive but its pipe is unreachable - assuming wedged; killing it and taking over.");
                         if (!TryKillWedgedIncumbent())
                         {
                             Logger.Error("Could not remove wedged peer helper. Exiting.");
@@ -363,75 +393,24 @@ namespace XboxGamingBarHelper
                     }
                     else
                     {
-                        // Medium IL can't kill the elevated incumbent. Fall through to the
-                        // elevation bootstrap — the elevated relaunch re-runs this gate and
-                        // performs the kill there.
-                        Logger.Warn("Peer helper is alive but its pipe is unreachable — wedged; deferring takeover to the elevated relaunch.");
+                        // Only peers predating this launcher were present for the failed probe.
+                        recoveryCutoff = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
+                        Logger.Warn("Peer helper is alive but its pipe is unreachable - wedged; deferring takeover to the elevated relaunch.");
                     }
                 }
                 else
                 {
-                    Logger.Info("Peer helper exited during wait — proceeding with startup (takeover after kill/restart).");
+                    Logger.Info("Peer helper exited during wait - proceeding with startup (takeover after kill/restart).");
                 }
             }
 
-            // Process-exit + unhandled-exception cleanup. Two shared concerns:
-            //
-            //   1. EC fan override: 0xC6C8 keeps the last RPM we wrote until
-            //      reboot. Release it so the fan returns to firmware control.
-            //
-            //   2. HidHide suppression: BlockedInstanceIds live in HidHide's
-            //      driver registry and persist across helper death. If we
-            //      leave the Legion hidden, games can't see it until the
-            //      next helper boot reapplies state — and if the helper
-            //      stays dead, the user has no controller. Clear it here so
-            //      the user's pad is always visible when the helper isn't.
-            //      The next graceful start re-applies the right state.
-            //
-            // ProcessExit covers normal shutdowns and most crashes that
-            // unwind through the runtime; UnhandledException covers the rest.
-            // Neither fires on TerminateProcess (hard kill) — the only
-            // remaining gap, which the helper recovers from on next start
-            // (ApplySuppressionInner diffs against current state).
-            AppDomain.CurrentDomain.ProcessExit += (s, e) =>
+            // Ordinary exits and most crashes get the same cleanup. Neither event fires when
+            // the process is killed; the next start recovers from that.
+            AppDomain.CurrentDomain.ProcessExit += (sender, e) => CleanUpForExit("process exit");
+            AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
             {
-                try
-                {
-                    Logger.Warn("ProcessExit fired — releasing EC fan + HidHide suppression + VIIPER bus before shutdown");
-                    // Flush any pending debounced GameProfile writes (global.xml etc, 250ms debounce
-                    // in Shared/Data/GameProfile.cs) - without this a TDP change made just before an
-                    // update/exit-triggered Environment.Exit(0) is silently lost and the profile
-                    // reverts to whatever was last flushed.
-                    try { Shared.Data.GameProfile.FlushAllPendingWrites(); }
-                    catch (Exception ex) { Logger.Warn($"ProcessExit FlushAllPendingWrites threw: {ex.Message}"); }
-                    legionManager?.EmergencyReleaseFanOverride();
-                    try { controllerEmulationManager?.SuppressionManager?.Disable(); }
-                    catch (Exception ex) { Logger.Warn($"ProcessExit HidHide.Disable threw: {ex.Message}"); }
-                    try { attachedControllerAutoOff?.Dispose(); }
-                    catch (Exception ex) { Logger.Warn($"ProcessExit AttachedControllerAutoOff.Dispose threw: {ex.Message}"); }
-                    try { viiperEmulationManager?.Dispose(); }
-                    catch (Exception ex) { Logger.Warn($"ProcessExit VIIPER.Dispose threw: {ex.Message}"); }
-                    LogManager.Flush();
-                }
-                catch { }
-            };
-            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
-            {
-                try
-                {
-                    Logger.Error($"UnhandledException — releasing EC fan + HidHide suppression + VIIPER bus. Exception: {e.ExceptionObject}");
-                    try { Shared.Data.GameProfile.FlushAllPendingWrites(); }
-                    catch (Exception ex) { Logger.Warn($"UnhandledException FlushAllPendingWrites threw: {ex.Message}"); }
-                    legionManager?.EmergencyReleaseFanOverride();
-                    try { controllerEmulationManager?.SuppressionManager?.Disable(); }
-                    catch (Exception ex) { Logger.Warn($"UnhandledException HidHide.Disable threw: {ex.Message}"); }
-                    try { attachedControllerAutoOff?.Dispose(); }
-                    catch (Exception ex) { Logger.Warn($"UnhandledException AttachedControllerAutoOff.Dispose threw: {ex.Message}"); }
-                    try { viiperEmulationManager?.Dispose(); }
-                    catch (Exception ex) { Logger.Warn($"UnhandledException VIIPER.Dispose threw: {ex.Message}"); }
-                    LogManager.Flush();
-                }
-                catch { }
+                ExitStep("log", () => Logger.Error($"UnhandledException: {e.ExceptionObject}"));
+                CleanUpForExit("unhandled exception");
             };
 
             // Check for export-profiles mode - exports registry game profiles to bundled JSON
@@ -474,12 +453,15 @@ namespace XboxGamingBarHelper
                 // main mutex) is not mistaken for a duplicate. Auto-releases on exit.
                 try
                 {
-                    setupInProgressMutex = new Mutex(true, SetupInProgressMutexName, out _);
+                    setupInProgressMutex = new Mutex(true, SetupInProgressMutexName, out bool ownsSetup);
+                    if (!ownsSetup) return;
                     Logger.Info("Setup-in-progress mutex acquired");
                 }
                 catch (Exception ex)
                 {
-                    Logger.Warn($"Could not acquire setup-in-progress mutex: {ex.Message} — continuing anyway");
+                    Logger.Warn($"Could not acquire setup-in-progress mutex: {ex.Message}");
+                    ReportSetupFailure("Could not start setup. " + ex.Message);
+                    return;
                 }
 
                 // Debug file for tracing setup issues (independent of NLog)
@@ -491,7 +473,16 @@ namespace XboxGamingBarHelper
                 try
                 {
                     SetupDebugLog("Calling PerformSetup...");
-                    bool success = ElevationBootstrapper.PerformSetup();
+                    var recovery = args.FirstOrDefault(a => a.StartsWith("--recover-before="));
+                    var expected = args.FirstOrDefault(a => a.StartsWith("--expected-version="));
+                    if (recovery != null && (!ElevationBootstrapper.IsRunningAsAdmin() ||
+                        !long.TryParse(recovery.Substring("--recover-before=".Length), out recoveryCutoff) ||
+                        !TryKillWedgedIncumbent(recoveryCutoff)))
+                    {
+                        ReportSetupFailure("Could not replace the unresponsive helper.");
+                        return;
+                    }
+                    bool success = ElevationBootstrapper.PerformSetup(expected?.Substring("--expected-version=".Length));
                     SetupDebugLog($"PerformSetup returned: {success}");
                     Logger.Info($"Setup completed with result: {success}");
 
@@ -514,6 +505,7 @@ namespace XboxGamingBarHelper
                         else
                         {
                             SetupDebugLog("Task failed to start");
+                            ReportSetupFailure("Scheduled task failed to start.");
                         }
                     }
 
@@ -531,6 +523,7 @@ namespace XboxGamingBarHelper
                 }
                 catch (Exception ex)
                 {
+                    ReportSetupFailure(ex.Message);
                     Logger.Error(ex, "Setup failed with exception");
                     SetupDebugLog($"EXCEPTION in setup: {ex.Message}\n{ex.StackTrace}");
                     LogManager.Flush();
@@ -556,7 +549,7 @@ namespace XboxGamingBarHelper
 
             // Self-elevation bootstrap - only needed in interactive mode
             // Service runs as LocalSystem which is already elevated
-            if (!ElevationBootstrapper.EnsureElevated(args))
+            if (!ElevationBootstrapper.EnsureElevated(args, recoveryCutoff))
             {
                 return; // Relaunching elevated via scheduled task, exit this instance
             }
@@ -590,7 +583,7 @@ namespace XboxGamingBarHelper
                     return;
                 }
 
-                Logger.Warn("Incumbent helper holds the mutex but its pipe is unreachable — assuming wedged; attempting takeover");
+                Logger.Warn("Incumbent helper holds the mutex but its pipe is unreachable - assuming wedged; attempting takeover");
                 if (!TryKillWedgedIncumbent())
                 {
                     Logger.Error("Could not remove wedged incumbent helper. Exiting.");
@@ -659,10 +652,11 @@ namespace XboxGamingBarHelper
                     return true;
                 }
             }
+            catch (System.TimeoutException) { return false; }
             catch (Exception ex)
             {
-                Logger.Info($"Incumbent pipe probe failed ({ex.GetType().Name}: {ex.Message})");
-                return false;
+                Logger.Info($"Incumbent pipe probe inconclusive ({ex.GetType().Name}: {ex.Message})");
+                return true; // Only a timeout is evidence for takeover.
             }
         }
 
@@ -671,7 +665,7 @@ namespace XboxGamingBarHelper
         /// the elevated incumbent). Only called after the pipe probe said the incumbent is
         /// unreachable. Returns true when no peer remains alive afterwards.
         /// </summary>
-        private static bool TryKillWedgedIncumbent()
+        private static bool TryKillWedgedIncumbent(long recoveryCutoff = 0)
         {
             bool allGone = true;
             try
@@ -679,11 +673,33 @@ namespace XboxGamingBarHelper
                 var self = Process.GetCurrentProcess();
                 int selfPid = self.Id;
                 int selfSession = self.SessionId;
+                long started = self.StartTime.ToUniversalTime().Ticks;
+                if (recoveryCutoff == 0) recoveryCutoff = started;
+                if (recoveryCutoff > started) return false;
+                string legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "GoTweaks", "Helper", "XboxGamingBarHelper.exe");
                 foreach (var p in Process.GetProcessesByName("XboxGamingBarHelper"))
                 {
                     try
                     {
                         if (p.Id == selfPid || p.HasExited || p.SessionId != selfSession) continue;
+                        if (Services.LauncherMarker.IsLauncher(p.Id)) continue;
+                        // Keep the process handle open across the probe so a reused PID
+                        // cannot redirect Kill to a different process.
+                        _ = p.Handle;
+                        // Exclude the UAC launcher and anything started during consent.
+                        if (p.StartTime.ToUniversalTime().Ticks >= recoveryCutoff) continue;
+                        string image = p.MainModule?.FileName;
+                        string packaged = image?.IndexOf(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase) >= 0
+                            ? Services.HelperDeploymentService.GetMsixHelperPath() : null;
+                        if (!Services.HelperStartupRules.CanReplace(image,
+                            Services.HelperDeploymentService.DeployedExePath, packaged,
+                            legacy, p.SessionId == selfSession, IncumbentPipeResponds(2000)))
+                        {
+                            Logger.Warn($"Refusing takeover of PID {p.Id}: unknown image or responsive pipe");
+                            allGone = false;
+                            continue;
+                        }
                         Logger.Warn($"Killing wedged incumbent helper PID {p.Id}");
                         p.Kill();
                         if (!p.WaitForExit(5000))
@@ -720,7 +736,7 @@ namespace XboxGamingBarHelper
         ///     (mandatory integrity policy denies Medium-IL OpenExisting against
         ///     High-IL kernel objects).
         /// </summary>
-        private static bool AnotherHelperIsAlive()
+        private static bool AnotherHelperIsAlive(bool log = true)
         {
             try
             {
@@ -735,10 +751,12 @@ namespace XboxGamingBarHelper
                     try
                     {
                         if (p.Id == selfPid) continue;
-                        if (p.HasExited) continue;
+                        // HasExited can require rights the unelevated launcher lacks.
+                        // The wait loop takes a fresh process snapshot each time.
                         // Same-session peers only — different sessions would belong to
                         // a different user and the named pipe would not collide.
                         if (p.SessionId != selfSession) continue;
+                        if (Services.LauncherMarker.IsLauncher(p.Id)) continue;
                         found = true;
                         foundPids.Add(p.Id);
                     }
@@ -758,11 +776,11 @@ namespace XboxGamingBarHelper
                 // brief overlap is intentional and harmless.
                 if (IsSetupInProgress())
                 {
-                    Logger.Info($"Peer(s) found ({string.Join(",", foundPids)}) but setup-in-progress mutex is held — proceeding with normal startup (setup-side handoff)");
+                    Logger.Info($"Peer(s) found ({string.Join(",", foundPids)}) but setup-in-progress mutex is held - proceeding with normal startup (setup-side handoff)");
                     return false;
                 }
 
-                Logger.Info($"Existing helper PIDs in session {selfSession}: {string.Join(", ", foundPids)}");
+                if (log) Logger.Info($"Existing helper PIDs in session {selfSession}: {string.Join(", ", foundPids)}");
                 return true;
             }
             catch (Exception ex)
@@ -782,6 +800,7 @@ namespace XboxGamingBarHelper
                 }
             }
             catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }
             catch (Exception ex)
             {
                 Logger.Debug($"IsSetupInProgress probe failed: {ex.Message}");
@@ -886,6 +905,66 @@ namespace XboxGamingBarHelper
             }
         }
 
+        // ---- Per-manager Update() timing (idle-CPU attribution, 2026-08-03) ----
+        // The 1s manager chain runs as threadpool continuations and shows up in
+        // profiling as one anonymous hot "timer mill" thread. This names its
+        // contents: accumulated wall-clock per manager, logged every 30 ticks so
+        // "what is the helper actually spending its tick on" is answerable from
+        // a plain log export.
+        private static readonly Dictionary<string, long> updateTimingTicks = new Dictionary<string, long>();
+        private static int updateTimingTickCount;
+
+        private static void AccumulateUpdateTiming(Core.IManager manager, long elapsedTicks)
+        {
+            string name = manager?.GetType().Name ?? "?";
+            updateTimingTicks.TryGetValue(name, out long prev);
+            updateTimingTicks[name] = prev + elapsedTicks;
+        }
+
+        private static void MaybeLogUpdateTimings()
+        {
+            if (++updateTimingTickCount < 30) return;
+            updateTimingTickCount = 0;
+            try
+            {
+                double toMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                var parts = new List<string>();
+                double totalMs = 0;
+                foreach (var kvp in updateTimingTicks)
+                {
+                    double ms = kvp.Value * toMs;
+                    totalMs += ms;
+                    if (ms >= 1.0) parts.Add($"{kvp.Key}={ms:F0}ms");
+                }
+                parts.Sort((a, b) => {
+                    double av = double.Parse(a.Split('=')[1].TrimEnd('m', 's'));
+                    double bv = double.Parse(b.Split('=')[1].TrimEnd('m', 's'));
+                    return bv.CompareTo(av);
+                });
+                Logger.Info($"Update timings (30s window, total {totalMs:F0}ms): {string.Join(", ", parts)}");
+                updateTimingTicks.Clear();
+            }
+            catch { updateTimingTicks.Clear(); }
+        }
+
+        internal const string PackageFamily = "PlayandBuildCustom.10365195AA1EC_8edemd50ez3gg";
+
+        private static string HelperLocalState()
+        {
+            string family;
+            try { family = Package.Current.Id.FamilyName; }
+            catch { family = PackageFamily; }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Packages", family, "LocalState");
+        }
+
+        internal static bool ReportSetupFailure(string reason)
+        {
+            try { File.WriteAllText(Path.Combine(HelperLocalState(), "helper_setup_error.txt"), reason); }
+            catch (Exception ex) { Logger.Warn($"Cannot report setup failure: {ex.Message}"); }
+            return false;
+        }
+
         /// <summary>
         /// Write heartbeat file so widget can detect if helper is running.
         /// Called every HeartbeatIntervalMs in main loop.
@@ -899,30 +978,7 @@ namespace XboxGamingBarHelper
             {
                 if (string.IsNullOrEmpty(heartbeatFilePath))
                 {
-                    // Initialize heartbeat file path on first write
-                    string localStateFolder;
-                    try
-                    {
-                        // Try to use Package.Current (works when running in package context)
-                        localStateFolder = Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "Packages",
-                            Package.Current.Id.FamilyName,
-                            "LocalState"
-                        );
-                    }
-                    catch
-                    {
-                        // Fallback for elevated mode (no package identity)
-                        // Use hardcoded package family name (same as LocalSettingsHelper)
-                        localStateFolder = Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "Packages",
-                            "PlayandBuildCustom.10365195AA1EC_8edemd50ez3gg",
-                            "LocalState"
-                        );
-                    }
-                    heartbeatFilePath = Path.Combine(localStateFolder, "helper_heartbeat.json");
+                    heartbeatFilePath = Path.Combine(HelperLocalState(), "helper_heartbeat.json");
                 }
 
                 var heartbeat = new
@@ -1177,7 +1233,7 @@ namespace XboxGamingBarHelper
                 }
                 catch { /* fall back to "0.0.0.0" default */ }
             }
-            Logger.Info($"GoTweaks Helper starting v{helperVersion} — writing initial heartbeat");
+            Logger.Info($"GoTweaks Helper starting v{helperVersion} - writing initial heartbeat");
             WriteHeartbeat();
 
             // One-time migration: clear the short-lived LegionCustomTDPFast/Peak keys shipped in
@@ -1413,13 +1469,11 @@ namespace XboxGamingBarHelper
             Microsoft.Win32.SystemEvents.SessionEnded += (s, e) =>
             {
                 Logger.Info($"Session ended ({e.Reason}) — releasing virtual pad, HidHide and controller state");
-                try { attachedControllerAutoOff?.Dispose(); }
-                catch (Exception ex) { Logger.Warn($"SessionEnded AttachedControllerAutoOff.Dispose threw: {ex.Message}"); }
-                try { viiperEmulationManager?.Dispose(); }
-                catch (Exception ex) { Logger.Warn($"SessionEnded VIIPER.Dispose threw: {ex.Message}"); }
-                try { controllerEmulationManager?.SuppressionManager?.Disable(); }
-                catch (Exception ex) { Logger.Warn($"SessionEnded HidHide.Disable threw: {ex.Message}"); }
-                LogManager.Flush();
+                // Detach the pad first: Windows allows only a few seconds here. CleanUpForExit
+                // then does the rest (auto-off, HidHide, fan, profiles) and skips VIIPER.
+                ControllerEmulation.Viiper.ViiperService.Closing = true;
+                ExitStep("VIIPER", () => viiperEmulationManager?.Dispose());
+                CleanUpForExit("session ended");
             };
 
             // PawnIO/RyzenSMU initialization for anti-cheat compatible TDP control
@@ -1812,6 +1866,15 @@ namespace XboxGamingBarHelper
                 legionManager.LegionTouchpadVibration,
                 // Joystick as mouse properties
                 legionManager.LegionJoystickAsMouseMode,
+                legionManager.GoSPollRate,
+                legionManager.GoSDpadMode,
+                legionManager.GoSTouchpadEnabled,
+                legionManager.GoSTouchpadVibration,
+                legionManager.GoSTouchpadMode,
+                legionManager.GoSMouseWheelStep,
+                legionManager.GoSImuEnabled,
+                legionManager.GoSImuBypass,
+                legionManager.GoSDeviceInfo,
                 legionManager.LegionJoystickMouseSens,
                 // Gamepad button mapping
                 legionManager.LegionGamepadMapping,
@@ -1920,6 +1983,22 @@ namespace XboxGamingBarHelper
                         catch (Exception ex) { Logger.Warn($"Controller sleep-timer reapply after reconnect failed: {ex.Message}"); }
                     });
                 };
+
+                // Dock-state transitions re-run the suppression enable pass: the
+                // enable-time detached probe races the first b0:01 dock-state frame
+                // on helper start (2026-07-30 field log: enable chose hideMode=1
+                // 200ms before "L=detached R=detached" landed), so a detached boot
+                // left the Xbox bridge uncloaked. Re-assert applies the escalation
+                // with fresh state; its own 15s loop guard prevents restart loops.
+                legionManager.ControllerDockStateChanged += () =>
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        await Task.Delay(1500);
+                        try { controllerEmulationManager?.SuppressionManager?.ReassertSuppressionIfEnabled(); }
+                        catch (Exception ex) { Logger.Warn($"Suppression re-assert after dock-state change failed: {ex.Message}"); }
+                    });
+                };
             }
             profileManager.PerGameProfile.PropertyChanged += PerGameProfile_PropertyChanged;
             settingsManager.DesktopProfileEnabled.PropertyChanged += DesktopProfileEnabled_PropertyChanged;
@@ -2015,11 +2094,6 @@ namespace XboxGamingBarHelper
             initTimer.Stop();
             Logger.Info($"[TIMING] Helper initialization (managers + properties): {initTimer.ElapsedMilliseconds}ms");
 
-            // Mark managers as ready - BatchGet requests will now be processed
-            // Pipe server was started earlier, widget may already be connected and waiting
-            _managersReady = true;
-            Logger.Info("Managers ready - BatchGet requests will now be processed");
-
             // #66: bring up PresentMon integration after managers are ready. Lifecycle is
             // driven from RunningGame_PropertyChanged → OnRunningGameChangedForPresentMon.
             InitializePresentMon();
@@ -2055,7 +2129,7 @@ namespace XboxGamingBarHelper
                         {
                             var result = await Services.LenovoDriverCheckService.CheckAsync();
                             int updateCount = result?.Drivers?.Count(d => d.UpdateStatus == Services.DriverUpdateStatus.UpdateAvailable) ?? 0;
-                            Logger.Info($"Startup driver probe complete — {updateCount} update(s) available out of {result?.Drivers?.Count ?? 0} total");
+                            Logger.Info($"Startup driver probe complete - {updateCount} update(s) available out of {result?.Drivers?.Count ?? 0} total");
                             // Mirror the per-update diagnostic from the CheckDriverUpdates pipe
                             // handler so users don't have to click "Check for updates" in the
                             // widget to get matchedDevice/matchedProvider/matchScore data into
@@ -2130,26 +2204,36 @@ namespace XboxGamingBarHelper
                 legionManager.StartBatteryMonitoringIfConnected();
             }
 
-            // Load and apply Legion button remap settings from LocalSettings
-            LoadLegionButtonRemapSettings();
-
-            // Load and apply Legion scroll wheel remap settings from LocalSettings
-            LoadLegionScrollRemapSettings();
-
-            // Restore all global profile settings (TDP, AutoTDP, CPUBoost, EPP, Legion mode, etc.)
-            // on startup so saved values are applied to hardware after device restart.
-            if (profileManager?.CurrentProfile != null)
+            try
             {
-                Logger.Info($"Restoring global profile settings on startup: {profileManager.CurrentProfile.GameId.Name}");
-                isApplyingProfile = true;
-                try
+                // Load and apply Legion button remap settings from LocalSettings
+                LoadLegionButtonRemapSettings();
+
+                // Load and apply Legion scroll wheel remap settings from LocalSettings
+                LoadLegionScrollRemapSettings();
+
+                // Restore all global profile settings (TDP, AutoTDP, CPUBoost, EPP, Legion mode, etc.)
+                // on startup so saved values are applied to hardware after device restart.
+                if (profileManager?.CurrentProfile != null)
                 {
-                    RestoreGlobalProfileSettings();
+                    Logger.Info($"Restoring global profile settings on startup: {profileManager.CurrentProfile.GameId.Name}");
+                    isApplyingProfile = true;
+                    try
+                    {
+                        RestoreGlobalProfileSettings();
+                    }
+                    finally
+                    {
+                        isApplyingProfile = false;
+                    }
                 }
-                finally
-                {
-                    isApplyingProfile = false;
-                }
+            }
+            finally
+            {
+                // Only now do the properties hold the user's values. The widget may already be
+                // connected and waiting; answering earlier made it save defaults to its profile.
+                _managersReady = true;
+                Logger.Info("Managers ready - BatchGet requests will now be processed");
             }
 
             Logger.Info($"[TIMING] Helper fully initialized and ready");
@@ -2222,19 +2306,23 @@ namespace XboxGamingBarHelper
                     // Log and continue so sibling managers keep ticking.
                     try
                     {
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
                         manager.Update();
+                        AccumulateUpdateTiming(manager, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
                     }
                     catch (Exception ex)
                     {
                         Logger.Warn($"Manager {manager?.GetType().Name} Update() threw: {ex.Message}");
                     }
                 }
+                MaybeLogUpdateTimings();
             }
 
             // Clean up heartbeat file before exiting
             DeleteHeartbeatFile();
 
             Logger.Info("Main loop exited");
+            if (!_isRunningAsService) ExitNow("main loop ended");
         }
 
         /// <summary>

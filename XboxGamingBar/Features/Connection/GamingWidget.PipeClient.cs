@@ -65,13 +65,10 @@ namespace XboxGamingBar
                     return;
                 }
 
-                // Parse the JSON message to ValueSet
-                var message = ParsePipeMessageToValueSet(e.Message);
-                if (message == null)
-                {
-                    Logger.Warn("Failed to parse pipe message");
-                    return;
-                }
+                var message = e.Message.ToValueSet();
+                // Older helpers send the install completion event without a timestamp.
+                if (e.Message.Function == Shared.Enums.Function.HidHideInstalled && !message.ContainsKey("UpdatedTime"))
+                    message["UpdatedTime"] = DateTime.Now.Ticks;
 
                 // TryGetValue, not indexer: string interpolation arguments are evaluated
                 // even when Debug logging is off, so a message without a "Function" key
@@ -86,7 +83,9 @@ namespace XboxGamingBar
                 if (message.TryGetValue("HelperExiting", out object exitReason))
                 {
                     _helperIntentionalExitUtc = DateTime.UtcNow;
-                    Logger.Info($"Helper signaled intentional exit ({exitReason}) — suppressing auto-relaunch on the imminent disconnect.");
+                    if (exitReason as string == "UpdateInstall")
+                        _ = RecoverAfterUpdateAsync(_helperIntentionalExitUtc);
+                    Logger.Info($"Helper signaled intentional exit ({exitReason}) - suppressing auto-relaunch on the imminent disconnect.");
                     return;
                 }
 
@@ -99,10 +98,7 @@ namespace XboxGamingBar
                     // native Game Bar hotkey path, which already dispatches before calling
                     // FocusThisWidgetAsync). XboxGameBarWidgetControl.ActivateAsync needs the UI
                     // thread like any other widget-context call - dispatch explicitly here.
-                    if (Dispatcher != null)
-                    {
-                        _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () => { _ = FocusThisWidgetAsync(); });
-                    }
+                    TryRunOnDispatcher(() => { _ = FocusThisWidgetAsync(); }, "PipeClient_MessageReceived/focus");
                     return;
                 }
 
@@ -111,14 +107,11 @@ namespace XboxGamingBar
                     Convert.ToInt32(thFuncObj) == (int)Shared.Enums.Function.TileHotkeyFired)
                 {
                     // Runs on the pipe read thread; SimulateTileHotkeyFired touches XAML, so
-                    // dispatch to the UI thread (guard Dispatcher like the FocusWidget branch
-                    // above - it can be null if the widget is being torn down).
-                    if (Dispatcher != null &&
-                        message.TryGetValue("Content", out object thContent) && thContent is string tileId
+                    // dispatch to the UI thread.
+                    if (message.TryGetValue("Content", out object thContent) && thContent is string tileId
                         && !string.IsNullOrEmpty(tileId))
                     {
-                        _ = Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal,
-                            () => SimulateTileHotkeyFired(tileId));
+                        TryRunOnDispatcher(() => SimulateTileHotkeyFired(tileId), "PipeClient_MessageReceived/tileHotkey");
                     }
                     return;
                 }
@@ -212,13 +205,7 @@ namespace XboxGamingBar
                 // RPC_E_WRONG_THREAD when invoked off the UI apartment (seen consistently in
                 // live logs around TDP / LightBrightness debounce-cancel paths). Dispatching
                 // here keeps the whole property tree on the UI thread.
-                if (Dispatcher == null)
-                {
-                    // Fallback: no dispatcher available (widget torn down); skip.
-                    return;
-                }
-
-                await Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+                TryRunOnDispatcher(() =>
                 {
                     isApplyingHelperUpdate = true;
                     try
@@ -229,7 +216,7 @@ namespace XboxGamingBar
                     {
                         isApplyingHelperUpdate = false;
                     }
-                });
+                }, "PipeClient_MessageReceived/properties");
             }
             catch (Exception ex)
             {
@@ -237,68 +224,19 @@ namespace XboxGamingBar
             }
         }
 
-        /// <summary>
-        /// Parses a pipe JSON message into a ValueSet.
-        /// </summary>
-        private Windows.Foundation.Collections.ValueSet ParsePipeMessageToValueSet(string json)
+        private async Task RecoverAfterUpdateAsync(DateTime exitUtc)
         {
-            try
+            // A successful install replaces this widget. Give App Installer time
+            // to finish before recovering from a cancelled or failed install.
+            await Task.Delay(TimeSpan.FromMinutes(2));
+            TryRunOnDispatcher(() =>
             {
-                var result = new Windows.Foundation.Collections.ValueSet();
-                json = json.Trim();
-                if (!json.StartsWith("{") || !json.EndsWith("}"))
-                    return null;
+                if (_helperIntentionalExitUtc != exitUtc || isUnloading
+                    || App.GetActiveGamingWidget() != this || App.IsConnected)
+                    return;
 
-                // Simple JSON parsing
-                var matches = System.Text.RegularExpressions.Regex.Matches(json,
-                    @"""(\w+)""\s*:\s*(""[^""\\]*(\\.[^""\\]*)*""|-?\d+\.?\d*|true|false|null|\{[^{}]*\}|\[[^\[\]]*\])");
-
-                foreach (System.Text.RegularExpressions.Match match in matches)
-                {
-                    var key = match.Groups[1].Value;
-                    var value = match.Groups[2].Value;
-
-                    if (value.StartsWith("\"") && value.EndsWith("\""))
-                    {
-                        result[key] = UnescapeJsonString(value.Substring(1, value.Length - 2));
-                    }
-                    else if (value == "true")
-                    {
-                        result[key] = true;
-                    }
-                    else if (value == "false")
-                    {
-                        result[key] = false;
-                    }
-                    else if (value == "null")
-                    {
-                        result[key] = null;
-                    }
-                    else if (value.StartsWith("{") || value.StartsWith("["))
-                    {
-                        result[key] = value;
-                    }
-                    else if (value.Contains("."))
-                    {
-                        if (double.TryParse(value, out var d))
-                            result[key] = d;
-                    }
-                    else
-                    {
-                        if (int.TryParse(value, out var i))
-                            result[key] = i;
-                        else if (long.TryParse(value, out var l))
-                            result[key] = l;
-                    }
-                }
-
-                return result;
-            }
-            catch (Exception ex)
-            {
-                Logger.Error($"Error parsing pipe message JSON: {ex.Message}");
-                return null;
-            }
+                _ = LaunchHelperWithGuardsAsync("Still disconnected after update");
+            }, nameof(RecoverAfterUpdateAsync));
         }
 
         /// <summary>
@@ -365,35 +303,5 @@ namespace XboxGamingBar
                 Logger.Error(ex, "PipeClient_Disconnected failed");
             }
         }
-
-        // Single-pass JSON string unescape. Sequential Replace() calls corrupt data:
-        // collapsing "\\" -> "\" before decoding "\t"/"\n"/"\r" lets a freshly-collapsed
-        // backslash pair with an adjacent letter and be misread as an escape (e.g. a wire
-        // "C:\\temp" -> "C:\temp" -> "C:<TAB>emp"). Decode each escape exactly once.
-        private static string UnescapeJsonString(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return s ?? "";
-            var sb = new System.Text.StringBuilder(s.Length);
-            for (int i = 0; i < s.Length; i++)
-            {
-                char c = s[i];
-                if (c == '\\' && i + 1 < s.Length)
-                {
-                    char next = s[i + 1];
-                    switch (next)
-                    {
-                        case '"': sb.Append('"'); i++; break;
-                        case '\\': sb.Append('\\'); i++; break;
-                        case 'n': sb.Append('\n'); i++; break;
-                        case 'r': sb.Append('\r'); i++; break;
-                        case 't': sb.Append('\t'); i++; break;
-                        default: sb.Append(c); break;
-                    }
-                }
-                else { sb.Append(c); }
-            }
-            return sb.ToString();
-        }
-
     }
 }

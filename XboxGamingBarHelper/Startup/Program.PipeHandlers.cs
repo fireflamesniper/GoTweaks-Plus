@@ -55,7 +55,7 @@ namespace XboxGamingBarHelper
         {
             try
             {
-                var pipeMsg = Shared.IPC.PipeMessage.FromJson(e.Message);
+                var pipeMsg = e.Message;
                 Logger.Info($"Helper received pipe message: {pipeMsg}");
 
                 // Convert to ValueSet for compatibility with existing handlers
@@ -111,6 +111,9 @@ namespace XboxGamingBarHelper
                     try
                     {
                         Logger.Info($"Pipe: LaunchUrl request received: {url}");
+                        // This process is elevated: open web links only, never files or programs.
+                        if (!Uri.TryCreate(url, UriKind.Absolute, out var link) || link.Scheme != Uri.UriSchemeHttps)
+                            throw new ArgumentException("Only https links can be opened.");
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = url,
@@ -173,7 +176,7 @@ namespace XboxGamingBarHelper
                     {
                         Logger.Warn($"Pipe: HideAppWindow threw: {ex.Message}");
                     }
-                    Logger.Info($"Pipe: HideAppWindow request — hidden={hidden}");
+                    Logger.Info($"Pipe: HideAppWindow request - hidden={hidden}");
                     return;
                 }
 
@@ -190,7 +193,7 @@ namespace XboxGamingBarHelper
                     {
                         Logger.Warn($"Pipe: ShowAppWindow threw: {ex.Message}");
                     }
-                    Logger.Info($"Pipe: ShowAppWindow request — shown={shown}");
+                    Logger.Info($"Pipe: ShowAppWindow request - shown={shown}");
                     return;
                 }
 
@@ -218,7 +221,7 @@ namespace XboxGamingBarHelper
                         var helperLogPath = localAppData; // Helper logs are in %LocalAppData% when elevated
                         var widgetLogPath = Path.Combine(packageFolder, "LocalState");
 
-                        // Copy helper logs (last 2) - check both locations
+                        // Copy helper logs (last 2, and the last one of the launcher) - check both locations
                         var helperLogs = new List<string>();
                         if (Directory.Exists(helperLogPath))
                         {
@@ -229,7 +232,9 @@ namespace XboxGamingBarHelper
                         {
                             helperLogs.AddRange(Directory.GetFiles(packageHelperLogPath, "helper_*.log"));
                         }
-                        foreach (var log in helperLogs.OrderByDescending(f => File.GetLastWriteTime(f)).Take(2))
+                        foreach (var log in helperLogs.OrderByDescending(f => File.GetLastWriteTime(f))
+                            .GroupBy(f => f.EndsWith("_launcher.log"))
+                            .SelectMany(g => g.Take(g.Key ? 1 : 2)))
                         {
                             var destPath = Path.Combine(helperFolder, Path.GetFileName(log));
                             File.Copy(log, destPath, true);
@@ -290,8 +295,7 @@ namespace XboxGamingBarHelper
                             gameProfilesList.Add(kvp.Value);
                         }
 
-                        // Get app version from assembly
-                        var appVersion = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "Unknown";
+                        var appVersion = helperVersion;
 
                         // Parse global widget settings from message (sent by widget as serialized GlobalWidgetSettings)
                         Shared.Data.GlobalWidgetSettings globalSettings = null;
@@ -510,7 +514,7 @@ namespace XboxGamingBarHelper
                             responseMsg.RequestId = pipeMsg.RequestId;
                             pipeServer.SendMessage(responseMsg.ToJson());
                         }
-                        Logger.Info($"Pipe: CheckDriverUpdates — MT={probe.MachineTypeCode}, BIOS={probe.BiosVersion}, live={probe.LiveFetchSucceeded}, count={probe.Drivers.Count}");
+                        Logger.Info($"Pipe: CheckDriverUpdates - MT={probe.MachineTypeCode}, BIOS={probe.BiosVersion}, live={probe.LiveFetchSucceeded}, count={probe.Drivers.Count}");
 
                         // Log each entry flagged UpdateAvailable so we can debug "up to date but
                         // flagged outdated" reports without round-tripping with the user for
@@ -734,7 +738,7 @@ namespace XboxGamingBarHelper
                         if (performanceManager != null && !performanceManager.IsAutoTDPActive)
                         {
                             int currentTdp = performanceManager.TDP.Value;
-                            Logger.Info($"Pipe: ReapplyTDP request — re-pushing current {currentTdp}W to hardware");
+                            Logger.Info($"Pipe: ReapplyTDP request - re-pushing current {currentTdp}W to hardware");
                             performanceManager.SetTDP(currentTdp);
                         }
                     }
@@ -776,6 +780,7 @@ namespace XboxGamingBarHelper
                     // doesn't auto-relaunch us mid-shutdown (which raced the dying helper and
                     // spawned two instances contending for the pipe — issue #81). The widget
                     // owns relaunch timing after an intentional exit.
+                    StartExitDeadline(); // before the pipe writes below, which can block
                     NotifyWidgetHelperExiting("ExitHelper");
                     LogManager.Flush(); // Ensure log is written before we start shutdown
                     SendPipeAck(pipeMsg.RequestId);
@@ -786,9 +791,7 @@ namespace XboxGamingBarHelper
                     _ = Task.Run(async () =>
                     {
                         await Task.Delay(500);
-                        Logger.Info("ExitHelper: forcing process exit");
-                        LogManager.Flush();
-                        Environment.Exit(0);
+                        ExitNow("ExitHelper");
                     });
                     return;
                 }
@@ -810,24 +813,15 @@ namespace XboxGamingBarHelper
 
                         _isShuttingDown = true;
 
+                        StartExitDeadline();
                         // Schedule a forced exit
                         _ = Task.Run(async () =>
                         {
                             await Task.Delay(2000); // Give main loop time to exit gracefully
                             if (_isShuttingDown)
                             {
-                                Logger.Info("Forcing exit for upgrade");
-                                LogManager.Flush(); // Ensure log is written before exit
-
-                                // Release mutex before exiting to ensure clean restart
-                                try
-                                {
-                                    singleInstanceMutex?.ReleaseMutex();
-                                    singleInstanceMutex?.Dispose();
-                                }
-                                catch { /* Ignore mutex errors during shutdown */ }
-
-                                Environment.Exit(0);
+                                // The main thread owns the mutex. Process exit releases it.
+                                ExitNow("UpgradeHelper");
                             }
                         });
                     }
@@ -878,7 +872,7 @@ namespace XboxGamingBarHelper
                     response = new global::Windows.Foundation.Collections.ValueSet();
                     response.Add(nameof(Function), functionValue);
                     response.Add("Content", status);
-                    response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                    response.Add("UpdatedTime", DateTime.Now.Ticks);
                     Logger.Info($"Pipe: Labs DAService status = {status}");
                 }
                 // Labs: DAService Control request (Start/Stop)
@@ -897,7 +891,7 @@ namespace XboxGamingBarHelper
                         response = new global::Windows.Foundation.Collections.ValueSet();
                         response.Add(nameof(Function), (int)Function.Labs_DAServiceStatus);
                         response.Add("Content", status);
-                        response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                        response.Add("UpdatedTime", DateTime.Now.Ticks);
                         Logger.Info($"Pipe: Labs DAService control action={action}, new status={status}");
                     }
                 }
@@ -1004,6 +998,15 @@ namespace XboxGamingBarHelper
                     }
                 }
                 // Quick Metrics: Enable/disable metrics push timer
+                else if (functionValue == (int)Function.Debug_PmTableTelemetry)
+                {
+                    if (request.Content != null && performanceManager != null)
+                    {
+                        bool telemetryOn = request.Content.ToString().Equals("true", StringComparison.OrdinalIgnoreCase);
+                        performanceManager.PmTableTelemetryEnabled = telemetryOn;
+                        Logger.Info($"Pipe: PM-table telemetry {(telemetryOn ? "enabled" : "disabled")} (Debug Tools)");
+                    }
+                }
                 else if (functionValue == (int)Function.QuickMetricsEnabled)
                 {
                     if (request.Content != null && performanceManager != null)
@@ -1092,7 +1095,7 @@ namespace XboxGamingBarHelper
                                 int count = xs.Count;
                                 if (count < 8)
                                 {
-                                    Logger.Warn($"Pipe: CalibrateGyroBias capture insufficient samples ({count}) — leaving bias unchanged. Are the controllers attached and producing input?");
+                                    Logger.Warn($"Pipe: CalibrateGyroBias capture insufficient samples ({count}) - leaving bias unchanged. Are the controllers attached and producing input?");
                                     SendGyroBiasOffsetToWidget(); // still push so widget can show "not calibrated"
                                     return;
                                 }
@@ -1108,7 +1111,7 @@ namespace XboxGamingBarHelper
                                 int maxDropped = Math.Max(sx.Dropped, Math.Max(sy.Dropped, sz.Dropped));
                                 if (maxDropped * 4 > count)
                                 {
-                                    Logger.Warn($"Pipe: CalibrateGyroBias rejected — too many outliers (X dropped={sx.Dropped} Y={sy.Dropped} Z={sz.Dropped} of {count}). Was the device actually still?");
+                                    Logger.Warn($"Pipe: CalibrateGyroBias rejected - too many outliers (X dropped={sx.Dropped} Y={sy.Dropped} Z={sz.Dropped} of {count}). Was the device actually still?");
                                     SendGyroBiasOffsetToWidget();
                                     return;
                                 }
@@ -1144,7 +1147,7 @@ namespace XboxGamingBarHelper
                     response = new global::Windows.Foundation.Collections.ValueSet();
                     response.Add(nameof(Function), functionValue);
                     response.Add("Content", installed);
-                    response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                    response.Add("UpdatedTime", DateTime.Now.Ticks);
                     Logger.Info($"Pipe: HidHide installed status: {installed}");
                 }
                 // HidHide: Install request - only install when explicitly requested with Set command and "install" content
@@ -1169,6 +1172,7 @@ namespace XboxGamingBarHelper
                             Function = Function.HidHideInstalled,
                             Content = installed.ToString()
                         };
+                        updateMsg.Extra["UpdatedTime"] = DateTime.Now.Ticks;
                         SendPipeMessage(updateMsg);
                         Logger.Info($"Pipe: HidHide installation complete (success={success}), sent updated status: {installed}");
                     });
@@ -1317,7 +1321,9 @@ namespace XboxGamingBarHelper
                             string msixbundlePath;
 
                             // Check if this is a local msixbundle path (debug mode)
-                            if (updatePath.EndsWith(".msixbundle", StringComparison.OrdinalIgnoreCase) && File.Exists(updatePath))
+                            if (updatePath.EndsWith(".msixbundle", StringComparison.OrdinalIgnoreCase)
+                                && Uri.TryCreate(updatePath, UriKind.Absolute, out var localPath)
+                                && localPath.IsFile && !localPath.IsUnc && File.Exists(updatePath))
                             {
                                 // Direct path to local msixbundle - skip download/extract
                                 Logger.Info($"Pipe: [DEBUG] Using local msixbundle: {updatePath}");
@@ -1325,6 +1331,9 @@ namespace XboxGamingBarHelper
                             }
                             else
                             {
+                                if (!Services.GoTweaksUpdateRules.IsAllowedDownloadUrl(updatePath))
+                                    throw new WebException("Expected an HTTPS GitHub download URL.");
+
                                 // Download and extract from URL
                                 var tempFolder = Path.Combine(Path.GetTempPath(), "GoTweaks_Update");
                                 var zipPath = Path.Combine(tempFolder, "update.zip");
@@ -1334,15 +1343,8 @@ namespace XboxGamingBarHelper
                                     Directory.Delete(tempFolder, true);
                                 Directory.CreateDirectory(tempFolder);
 
-                                // Download the zip file. TimedWebClient (5 min — update
-                                // bundles are ~100 MB) so a blocked/stalled network errors
-                                // out instead of hanging the update forever (issue #91).
                                 Logger.Info($"Pipe: Downloading update from {updatePath}...");
-                                using (var client = new XboxGamingBarHelper.Core.TimedWebClient(TimeSpan.FromMinutes(5)))
-                                {
-                                    client.Headers.Add("User-Agent", "GoTweaks/1.0");
-                                    client.DownloadFile(updatePath, zipPath);
-                                }
+                                Services.GoTweaksUpdateService.DownloadAsset(updatePath, zipPath);
                                 Logger.Info($"Pipe: Downloaded to {zipPath}");
 
                                 // Extract the zip
@@ -1360,23 +1362,19 @@ namespace XboxGamingBarHelper
                                 }
 
                                 if (string.IsNullOrEmpty(msixbundlePath))
-                                {
-                                    Logger.Error("Pipe: No .msixbundle file found in the update package");
-                                    response.Add("UpdateStatus", "Error: No .msixbundle found in update");
-                                    // Send response and return early
-                                    if (pipeServer != null && pipeServer.IsConnected)
-                                    {
-                                        var errMsg = Shared.IPC.PipeMessage.FromValueSet(response);
-                                        errMsg.RequestId = request.RequestId;
-                                        pipeServer.SendMessage(errMsg.ToJson());
-                                    }
-                                    return;
-                                }
+                                    throw new InvalidDataException("No .msixbundle found in update");
                             }
 
-                            Logger.Info($"Pipe: Found msixbundle: {msixbundlePath}");
+                            if (!Services.GoTweaksUpdateService.HasTrustedSignature(msixbundlePath))
+                                throw new InvalidDataException(Services.GoTweaksUpdateService.SignatureError);
 
-                            // Send response before launching installer
+                            Logger.Info("Pipe: Launching msixbundle installer...");
+                            Process.Start(new ProcessStartInfo
+                            {
+                                FileName = msixbundlePath,
+                                UseShellExecute = true
+                            });
+
                             response.Add("UpdateStatus", "Installing");
                             if (pipeServer != null && pipeServer.IsConnected)
                             {
@@ -1385,34 +1383,16 @@ namespace XboxGamingBarHelper
                                 pipeServer.SendMessage(successMsg.ToJson());
                             }
 
-                            // Launch the msixbundle installer
-                            var startInfo = new ProcessStartInfo
-                            {
-                                FileName = msixbundlePath,
-                                UseShellExecute = true
-                            };
-
-                            Logger.Info("Pipe: Launching msixbundle installer...");
-                            var installerProcess = Process.Start(startInfo);
-
                             // Wait for installer to fully load the package before exiting
                             Logger.Info("Pipe: Waiting for installer to load package...");
                             System.Threading.Thread.Sleep(5000); // 5 seconds for installer to fully open
 
                             // Exit helper so installer can replace files
                             Logger.Info("Pipe: Exiting helper for update installation...");
+                            StartExitDeadline();
                             NotifyWidgetHelperExiting("UpdateInstall");
-                            LogManager.Flush(); // Ensure log is written before exit
-
-                            // Release mutex before exiting to ensure clean restart
-                            try
-                            {
-                                singleInstanceMutex?.ReleaseMutex();
-                                singleInstanceMutex?.Dispose();
-                            }
-                            catch { /* Ignore mutex errors during shutdown */ }
-
-                            Environment.Exit(0);
+                            // The main thread owns the mutex. Process exit releases it.
+                            ExitNow("update installation");
                             return; // Won't reach this but for clarity
                         }
                         catch (WebException ex)
@@ -1423,7 +1403,7 @@ namespace XboxGamingBarHelper
                         catch (Exception ex)
                         {
                             Logger.Error($"Pipe: Failed to install update: {ex.Message}");
-                            response.Add("UpdateStatus", $"Error: {ex.Message}");
+                            response["UpdateStatus"] = $"Error: {ex.Message}";
                         }
                     }
                 }
@@ -1438,7 +1418,7 @@ namespace XboxGamingBarHelper
                         string result = Services.SystemRestoreService.PrepareForUninstall(legionManager, systemManager, viiperEmulationManager);
                         response.Add(nameof(Function), functionValue);
                         response.Add("Content", result);
-                        response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                        response.Add("UpdatedTime", DateTime.Now.Ticks);
                         Logger.Info("Pipe: PrepareForUninstall completed successfully");
                     }
                     catch (Exception ex)
@@ -1454,7 +1434,7 @@ namespace XboxGamingBarHelper
                     string status = Services.SystemRestoreService.GetSavedValuesStatus();
                     response.Add(nameof(Function), functionValue);
                     response.Add("Content", status);
-                    response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                    response.Add("UpdatedTime", DateTime.Now.Ticks);
                     Logger.Info($"Pipe: SystemRestoreStatus requested");
                 }
                 // Export All Data (comprehensive backup)
@@ -1470,7 +1450,7 @@ namespace XboxGamingBarHelper
                         string exportPath = ExportAllData(widgetSettings);
                         response.Add(nameof(Function), functionValue);
                         response.Add("Content", exportPath);
-                        response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                        response.Add("UpdatedTime", DateTime.Now.Ticks);
                         Logger.Info($"Pipe: ExportAllData completed: {exportPath}");
                     }
                     catch (Exception ex)
@@ -1501,7 +1481,7 @@ namespace XboxGamingBarHelper
                             {
                                 response.Add("WidgetSettings", widgetSettings);
                             }
-                            response.Add("UpdatedTime", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                            response.Add("UpdatedTime", DateTime.Now.Ticks);
                             Logger.Info($"Pipe: ImportAllData completed from {importPath}");
                         }
                     }
@@ -1512,6 +1492,25 @@ namespace XboxGamingBarHelper
                     }
                 }
                 // PawnIO Debug: Get CPU Info
+                else if (functionValue == (int)Function.GoS_TestRumble)
+                {
+                    Logger.Info("Pipe: GoS_TestRumble request received");
+                    try { legionManager?.TestGoSRumble(); }
+                    catch (Exception ex) { Logger.Warn($"GoS_TestRumble failed: {ex.Message}"); }
+                }
+                else if (functionValue == (int)Function.PawnIOGetPmSnapshot)
+                {
+                    response = new global::Windows.Foundation.Collections.ValueSet();
+                    try
+                    {
+                        response.Add("Content", performanceManager?.GetPmTableSnapshot() ?? "PerformanceManager not initialized");
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Error($"Pipe: PawnIOGetPmSnapshot failed: {ex.Message}");
+                        response.Add("Content", $"Error: {ex.Message}");
+                    }
+                }
                 else if (functionValue == (int)Function.PawnIOGetCpuInfo)
                 {
                     Logger.Info("Pipe: PawnIOGetCpuInfo request received");
@@ -1569,7 +1568,12 @@ namespace XboxGamingBarHelper
                 }
                 else
                 {
-                    // Convert to ValueSet and use the existing property handling
+                    // Direct widget commands (including older clients) omit the stamp.
+                    // Give these writes one timestamp for both apply and forwarding.
+                    if (request.Command == Shared.Enums.Command.Set
+                        && (!request.Extra.TryGetValue("UpdatedTime", out object stamp) || stamp is long ticks && ticks == 0))
+                        request.Extra["UpdatedTime"] = DateTime.Now.Ticks;
+
                     var valueSet = request.ToValueSet();
                     response = properties.HandlePipeMessage(valueSet);
 

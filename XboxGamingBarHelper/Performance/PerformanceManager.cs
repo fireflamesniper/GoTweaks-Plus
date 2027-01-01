@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Windows.System.Power;
@@ -89,25 +88,6 @@ namespace XboxGamingBarHelper.Performance
 
     internal class PerformanceManager : Manager
     {
-        // Native methods for fast PawnIO driver detection
-        private const string PAWNIO_DEVICE_PATH = @"\\.\PawnIO";
-        private const uint GENERIC_READ = 0x80000000;
-        private const uint FILE_SHARE_READ = 0x00000001;
-        private const uint OPEN_EXISTING = 3;
-
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        private static extern IntPtr CreateFile(
-            string lpFileName,
-            uint dwDesiredAccess,
-            uint dwShareMode,
-            IntPtr lpSecurityAttributes,
-            uint dwCreationDisposition,
-            uint dwFlagsAndAttributes,
-            IntPtr hTemplateFile);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool CloseHandle(IntPtr hObject);
-
         private Computer computer;
         private IVisitor updateVisitor;
         private IntPtr ryzenAdjHandle;
@@ -544,7 +524,7 @@ namespace XboxGamingBarHelper.Performance
             try { return check(); }
             catch (Exception ex)
             {
-                Logger.Warn($"metricsConsumerCheck threw — refreshing anyway: {ex.Message}");
+                Logger.Warn($"metricsConsumerCheck threw - refreshing anyway: {ex.Message}");
                 return true;
             }
         }
@@ -669,7 +649,7 @@ namespace XboxGamingBarHelper.Performance
                     var tmpW = CPUWattage;
                     CPUWattage = GPUWattage;
                     GPUWattage = tmpW;
-                    Logger.Info("PerformanceManager: LeGo2 detected — swapped CPU/GPU wattage sensors (Adrenalin agrees)");
+                    Logger.Info("PerformanceManager: LeGo2 detected - swapped CPU/GPU wattage sensors (Adrenalin agrees)");
                 }
             }
             catch (System.Exception swapEx)
@@ -757,7 +737,7 @@ namespace XboxGamingBarHelper.Performance
             // after manager init (Program.cs) and logs "PawnIO availability
             // updated" with the real value. Label this line accordingly so a
             // "PawnIO=False" at startup isn't misread as a broken install.
-            Logger.Info($"TDP method availability (pre-init snapshot): PawnIO={pawnIOAvailable}, PawnIOInstalled={pawnIOInstalled} — final availability logged after InitializePawnIO");
+            Logger.Info($"TDP method availability (pre-init snapshot): PawnIO={pawnIOAvailable}, PawnIOInstalled={pawnIOInstalled} - final availability logged after InitializePawnIO");
         }
 
         /// <summary>
@@ -911,7 +891,7 @@ namespace XboxGamingBarHelper.Performance
 
         /// <summary>
         /// Checks if PawnIO driver is installed on the system.
-        /// Uses fast CreateFile check instead of slow WMI query.
+        /// Opens the device, which is much faster than a WMI query.
         /// </summary>
         private void CheckPawnIODriverInstalled()
         {
@@ -919,30 +899,8 @@ namespace XboxGamingBarHelper.Performance
 
             try
             {
-                // Try to open the PawnIO device - this is much faster than WMI
-                IntPtr handle = CreateFile(
-                    PAWNIO_DEVICE_PATH,
-                    GENERIC_READ,
-                    FILE_SHARE_READ,
-                    IntPtr.Zero,
-                    OPEN_EXISTING,
-                    0,
-                    IntPtr.Zero);
-
-                if (handle != IntPtr.Zero && handle.ToInt64() != -1)
-                {
-                    // Successfully opened - driver is installed
-                    CloseHandle(handle);
-                    pawnIOInstalled = true;
-                    Logger.Info("PawnIO driver is installed (device opened successfully)");
-                }
-                else
-                {
-                    // Failed to open - driver not installed or not running
-                    pawnIOInstalled = false;
-                    int error = Marshal.GetLastWin32Error();
-                    Logger.Info($"PawnIO driver is not installed (error code: {error})");
-                }
+                pawnIOInstalled = PawnIO.PawnIOWrapper.IsDriverAvailable();
+                Logger.Info(pawnIOInstalled ? "PawnIO driver is installed" : "PawnIO driver is not installed");
             }
             catch (Exception ex)
             {
@@ -1035,7 +993,7 @@ namespace XboxGamingBarHelper.Performance
                 Logger.Info($"  GPUUsage         = {GPUUsage.Value} (looking for SensorType=Load on GpuAmd/GpuNvidia/GpuIntel, names: GPU Core / D3D 3D / GPU)");
                 Logger.Info($"  GPUClock         = {GPUClock.Value} (looking for SensorType=Clock, names: GPU Core)");
                 Logger.Info($"  GPUWattage       = {GPUWattage.Value} (looking for SensorType=Power, names: GPU Core / GPU Package / GPU Power)");
-                Logger.Info($"  GPUTemperature   = {GPUTemperature.Value} (looking for SensorType=Temperature, names: GPU VR SoC / GPU Core)");
+                Logger.Info($"  GPUTemperature   = {GPUTemperature.Value} (looking for SensorType=Temperature, names: GPU Core, otherwise from Windows)");
                 Logger.Info($"  GPUMemoryUsed    = {GPUMemoryUsed.Value}");
                 Logger.Info($"  GPUMemoryFree    = {GPUMemoryFree.Value}");
                 Logger.Info($"  GPUMemoryClock   = {GPUMemoryClock.Value} (looking for SensorType=Clock)");
@@ -1107,6 +1065,10 @@ namespace XboxGamingBarHelper.Performance
                 pendingValues[hardwareSensor] = hardwareSensor.Value;
             }
 
+            // Also when no GPU is listed at all, for example after resume: otherwise the last
+            // values would stay forever and the fallbacks below would never be asked.
+            if (slowTick) ResetSensorsForHardwareType(pendingValues, HardwareType.GpuAmd);
+
             foreach (IHardware hardware in computer.Hardware)
             {
                 if (!ShouldRefreshHardwareThisTick(hardware.HardwareType, slowTick))
@@ -1130,13 +1092,17 @@ namespace XboxGamingBarHelper.Performance
             // the slow tier. On fast ticks the cached GPU sensor values stand.
             if (slowTick)
             {
+                if (IsMissing(pendingValues, GPUTemperature)) pendingValues[GPUTemperature] = WindowsGpuTemperature.Read();
                 FillGpuSensorsFromAdlxFallback(pendingValues);
             }
 
-            // Apply all values at once so PushQuickMetrics never sees partially-reset state
+            // Apply all values at once so PushQuickMetrics never sees partially-reset state.
+            // PM-owned sensors are skipped: the PM-table override is their sole writer.
             foreach (var kvp in pendingValues)
             {
+                if (IsPmOwnedSensor(kvp.Key)) continue;
                 kvp.Key.Value = kvp.Value;
+                if (ReferenceEquals(kvp.Key, CPUTemperature) && kvp.Value > 0) CPUTemperatureReadUtc = DateTime.UtcNow;
             }
 
             // Override battery level with Windows API value
@@ -1162,6 +1128,10 @@ namespace XboxGamingBarHelper.Performance
             {
                 BatteryRemainingTime.Value = calculatedTimeRemaining;
             }
+
+            // PM-table sensor overrides ride the same consumer-gated tick and win
+            // over the LHM values applied above (see TryApplyPmSensorOverrides).
+            TryApplyPmSensorOverrides();
 
             // Piggy-back the widget metrics push on this tick. Previously a separate
             // 1Hz Timer fired ~halfway between Update() calls and read the same fields;
@@ -1352,6 +1322,21 @@ namespace XboxGamingBarHelper.Performance
         }
 
         /// <summary>
+        /// The firmware loads its own Custom limits up to a second after the mode call returns and
+        /// then replaces a PawnIO write made right after it. Write the TDP again once it is done.
+        /// </summary>
+        public void ReapplyTDPAfterCustomMode()
+        {
+            if (SettingsManager.GetInstance()?.TdpMethod?.Method != TdpMethod.PawnIO) return;
+            System.Threading.Tasks.Task.Run(async () =>
+            {
+                await System.Threading.Tasks.Task.Delay(1500);
+                if (legionManager?.CurrentPerformanceMode == 255 && !IsAutoTDPActive)
+                    SetTDP(TDP.Value);
+            });
+        }
+
+        /// <summary>
         /// Called by the debounce timer to apply the pending TDP value.
         /// </summary>
         private void ApplyPendingTDP()
@@ -1424,6 +1409,14 @@ namespace XboxGamingBarHelper.Performance
                     case TdpMethod.PawnIO:
                         if (pawnIOAvailable && ryzenSmuService != null && ryzenSmuService.IsInitialized)
                         {
+                            // In Quiet, Balanced and Performance the firmware sets the limits. The
+                            // saved TDP belongs to Custom, as with the WMI method above.
+                            int legionMode = legionDetected && legionManager != null ? legionManager.CurrentPerformanceMode : 255;
+                            if (legionMode >= 1 && legionMode <= 3)
+                            {
+                                Logger.Info($"Skipping PawnIO TDP {spl}W - not in Custom mode (current mode: {legionMode})");
+                                return;
+                            }
                             if (legionDetected)
                             {
                                 // #94 (Marctraider): SMU writes on Legion devices get
@@ -1439,10 +1432,24 @@ namespace XboxGamingBarHelper.Performance
                                 Logger.Info($"PawnIO: TDP set commands accepted");
                                 if (legionDetected && legionManager != null)
                                 {
-                                    // On Legion hardware the WMI read shows what the EC
-                                    // actually enforces — let the verification read fill
-                                    // Current* so the OSD/widget report the truth instead
-                                    // of echoing the requested values.
+                                    // Display the COMMANDED values. The old behavior let a
+                                    // WMI verification read overwrite Current* on the theory
+                                    // that "the EC shows what's actually enforced" - but the
+                                    // SMU limit demonstrably clamps package power while the
+                                    // EC's WMI-reported config stays at its own stale values
+                                    // (field-verified on Go 2, 2026-08-03). Showing the EC
+                                    // numbers under the PawnIO method made the Limits row
+                                    // contradict the working slider. The verification read
+                                    // still runs but only LOGS the EC-side view.
+                                    CurrentSPL = spl;
+                                    CurrentSPPT = sppt;
+                                    CurrentFPPT = fppt;
+                                    var pawnIoTdpString = $"SPL:{spl}W SPPT:{sppt}W FPPT:{fppt}W";
+                                    if (pawnIoTdpString != lastTdpString)
+                                    {
+                                        currentTdp.SetValue(pawnIoTdpString);
+                                        lastTdpString = pawnIoTdpString;
+                                    }
                                     ScheduleLegionPawnIOVerificationRead();
                                     return;
                                 }
@@ -1523,6 +1530,160 @@ namespace XboxGamingBarHelper.Performance
         /// silently do nothing, leaving the OSD stuck on the last value instead of showing what
         /// the EC actually enforces.
         /// </summary>
+        private int pmTableTelemetryTick;
+        private bool pmTableFullDumpDone;
+
+        private static float PmFloat(ulong[] qwords, int byteOffset)
+        {
+            int qi = byteOffset / 8;
+            if (qi < 0 || qi >= qwords.Length) return 0;
+            uint bits = (byteOffset % 8 == 0)
+                ? (uint)(qwords[qi] & 0xFFFFFFFF)
+                : (uint)(qwords[qi] >> 32);
+            return BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
+        }
+
+        /// <summary>
+        /// Formatted live PM-table readout for the debug panel. Offsets from the
+        /// 0x5D000B field mapping (2026-08-03); uncertain ones are labeled.
+        /// </summary>
+        public string GetPmTableSnapshot()
+        {
+            if (ryzenSmuService == null || !pawnIOAvailable) return "PawnIO not available";
+            ulong[] q = new ulong[427];
+            if (!ryzenSmuService.TryReadPmTableRaw(q)) return "PM table unavailable on this unit";
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"SPL {PmFloat(q, 0x00):F0}W (now {PmFloat(q, 0x04):F1}W)  FPPT {PmFloat(q, 0x08):F0}W ({PmFloat(q, 0x0C):F1}W)  SPPT {PmFloat(q, 0x10):F0}W ({PmFloat(q, 0x14):F1}W)");
+            sb.AppendLine($"STT limit {PmFloat(q, 0x18):F0}C   Tctl limit {PmFloat(q, 0x70):F0}C");
+            sb.AppendLine($"TDC VDD {PmFloat(q, 0x34):F1}/{PmFloat(q, 0x30):F0}A   SoC {PmFloat(q, 0x3C):F1}/{PmFloat(q, 0x38):F0}A");
+            sb.AppendLine($"CPU {PmFloat(q, 0x44):F1}C (limit {PmFloat(q, 0x40):F0}C)   2nd {PmFloat(q, 0x4C):F1}C (limit {PmFloat(q, 0x48):F0}C)");
+            sb.AppendLine($"GPU {WindowsGpuTemperature.Read():F0}C (Windows)   table, meaning unknown: 0x1A4={PmFloat(q, 0x1A4):F1} 0x1AC={PmFloat(q, 0x1AC):F0} 0x1BC={PmFloat(q, 0x1BC):F1}");
+            sb.AppendLine($"Volt {PmFloat(q, 0x68):F3}V / {PmFloat(q, 0x6C):F3}V   temps? 0x84={PmFloat(q, 0x84):F1} 0x88={PmFloat(q, 0x88):F1} (unconfirmed)");
+            return sb.ToString().TrimEnd();
+        }
+
+        // ---- PM-table sensor overrides (stage 1 of replacing the LHM walk) ----
+        // 0x04 STAPM VALUE = live APU package power (same "SoC total" semantics our
+        // CPUWattage already has on Legion devices) and 0x44 CPU temperature.
+        private long pmSensorLastReadTicks;
+        // True once a PM-table read has succeeded: PM becomes the SOLE writer for
+        // the sensors it covers, so the LHM walk cannot overwrite them.
+        private bool pmSensorsActive;
+        private DateTime pmSensorsReadUtc;
+
+        /// <summary>When the CPU temperature was last really read.</summary>
+        public DateTime CPUTemperatureReadUtc { get; private set; }
+        public bool PmSensorsActive => pmSensorsActive;
+
+        private void TryApplyPmSensorOverrides()
+        {
+            if (ryzenSmuService == null || !pawnIOAvailable) return;
+            long now = DateTime.UtcNow.Ticks;
+            if (now - pmSensorLastReadTicks < TimeSpan.TicksPerSecond) return;
+            pmSensorLastReadTicks = now;
+            try
+            {
+                // First 56 qwords cover every mapped offset (through 0x1AC).
+                ulong[] q = new ulong[56];
+                if (!ryzenSmuService.TryReadPmTableRaw(q)) return;
+                // 0x04 is the APU package power, 0x44 the CPU temperature (its 100C limit is at 0x40).
+                // GPU values are NOT taken from here: 0x1BC and 0x1A4 were used as GPU temperatures and
+                // 0x1AC as the GPU clock, but compared with the AMD driver and Windows they are not.
+                // 0x1BC reads 47 to 100 while the GPU stays at 63-71C, and 0x1AC passes 10000 "MHz"
+                // under CPU load.
+                float apuPower = PmFloat(q, 0x04);
+                float cpuTemp = PmFloat(q, 0x44);
+                bool any = false;
+                if (apuPower > 0 && apuPower < 200) { CPUWattage.Value = apuPower; any = true; }
+                if (cpuTemp > 5 && cpuTemp < 115) { CPUTemperature.Value = cpuTemp; CPUTemperatureReadUtc = DateTime.UtcNow; any = true; }
+                if (any) pmSensorsReadUtc = DateTime.UtcNow;
+                if (any && !pmSensorsActive)
+                {
+                    pmSensorsActive = true;
+                    Logger.Info("PM-table sensor overrides ACTIVE: CPU wattage and temperature now come from the SMU table");
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug($"TryApplyPmSensorOverrides: {ex.Message}");
+            }
+        }
+
+        /// <summary>True for sensors the PM table owns while active - the LHM/ADLX
+        /// apply loop must not overwrite them (they raced, and the walk's wrong
+        /// values won intermittently).</summary>
+        private bool IsPmOwnedSensor(HardwareSensor sensor)
+        {
+            // When the table can't be read any more, the other source takes over again.
+            if (!pmSensorsActive || (DateTime.UtcNow - pmSensorsReadUtc).TotalSeconds > 10) return false;
+            return ReferenceEquals(sensor, CPUWattage)
+                || ReferenceEquals(sensor, CPUTemperature);
+        }
+        private bool pmTableTelemetryEnabled;
+
+        /// <summary>
+        /// Gates the PM-table exploration logging; driven by the widget's
+        /// "Enable Debug Tools" toggle. Re-enabling produces a fresh full dump.
+        /// </summary>
+        public bool PmTableTelemetryEnabled
+        {
+            get => pmTableTelemetryEnabled;
+            set
+            {
+                if (value && !pmTableTelemetryEnabled) pmTableFullDumpDone = false;
+                pmTableTelemetryEnabled = value;
+            }
+        }
+
+        /// <summary>PM-table exploration telemetry - see call site comment.</summary>
+        private void LogPmTableTelemetry()
+        {
+            try
+            {
+                // 427 qwords covers the 0xD54-byte Strix table.
+                ulong[] qwords = new ulong[427];
+                if (!ryzenSmuService.TryReadPmTableRaw(qwords)) return;
+
+                float[] floats = new float[qwords.Length * 2];
+                for (int i = 0; i < qwords.Length; i++)
+                {
+                    floats[i * 2] = BitConverter.ToSingle(BitConverter.GetBytes((uint)(qwords[i] & 0xFFFFFFFF)), 0);
+                    floats[i * 2 + 1] = BitConverter.ToSingle(BitConverter.GetBytes((uint)(qwords[i] >> 32)), 0);
+                }
+
+                if (!pmTableFullDumpDone)
+                {
+                    pmTableFullDumpDone = true;
+                    Logger.Info("PM table FULL DUMP (one-time, floats by byte offset):");
+                    var sb = new System.Text.StringBuilder();
+                    for (int i = 0; i < floats.Length; i += 8)
+                    {
+                        sb.Clear();
+                        sb.Append($"PMTable[0x{i * 4:X3}]:");
+                        for (int j = i; j < Math.Min(i + 8, floats.Length); j++)
+                        {
+                            sb.Append(' ').Append(floats[j].ToString("G6"));
+                        }
+                        Logger.Info(sb.ToString());
+                    }
+                }
+
+                // Compact 10s trend line: first 24 floats (0x00-0x5C) - known limit/
+                // value pairs plus the unmapped neighbors most likely to be
+                // temperatures/currents.
+                var line = new System.Text.StringBuilder("PM table 10s: ");
+                for (int i = 0; i < 24 && i < floats.Length; i++)
+                {
+                    line.Append($"[0x{i * 4:X2}]={floats[i]:G5} ");
+                }
+                Logger.Info(line.ToString());
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug($"LogPmTableTelemetry: {ex.Message}");
+            }
+        }
+
         private void ScheduleLegionPawnIOVerificationRead()
         {
             System.Threading.Tasks.Task.Run(async () =>
@@ -1539,16 +1700,16 @@ namespace XboxGamingBarHelper.Performance
                         return;
                     }
 
-                    CurrentSPL = slow.Value;
-                    CurrentSPPT = fast.Value;
-                    CurrentFPPT = peak.Value;
-
-                    var newTdpString = $"SPL:{slow}W SPPT:{fast}W FPPT:{peak}W";
-                    if (newTdpString != lastTdpString)
+                    // Log-only: the SMU limit is what the PawnIO method actually
+                    // enforces; the EC's WMI view routinely differs without meaning
+                    // the write failed. Overwriting the display here made the Limits
+                    // row contradict a working slider. The discrepancy stays visible
+                    // in the log for units where the EC really does override (the
+                    // field report this path was built for).
+                    var ecTdpString = $"SPL:{slow}W SPPT:{fast}W FPPT:{peak}W";
+                    if (ecTdpString != lastTdpString)
                     {
-                        Logger.Info($"ScheduleLegionPawnIOVerificationRead: EC-enforced TDP is '{newTdpString}' (PawnIO write may not have stuck)");
-                        currentTdp.SetValue(newTdpString);
-                        lastTdpString = newTdpString;
+                        Logger.Info($"Legion EC-side TDP config reads '{ecTdpString}' (differs from SMU-commanded '{lastTdpString}'; informational under PawnIO method)");
                     }
                 }
                 catch (Exception ex)
@@ -1743,6 +1904,42 @@ namespace XboxGamingBarHelper.Performance
                     else
                     {
                         Logger.Debug("UpdateCurrentTDP (Legion WMI): Could not read all TDP values");
+                    }
+                    return;
+                }
+
+                // ---- PM-table telemetry (EXPLORATION, 2026-08-03) ----
+                // Every 10th tick: one compact line of the first 24 floats, plus a
+                // one-time full-table dump on first success. The 0x5D (Strix) table
+                // has NO public offset map beyond the first lines - these logs are
+                // how we find tctl / skin temp / GFX clock / per-core offsets from
+                // field data. Demote/remove once the offsets are mapped.
+                if (pmTableTelemetryEnabled && ryzenSmuService != null && pawnIOAvailable && ++pmTableTelemetryTick >= 10)
+                {
+                    pmTableTelemetryTick = 0;
+                    LogPmTableTelemetry();
+                }
+
+                // PawnIO method: read the SMU-enforced limits from the PM table -
+                // ground truth for the Limits display (the SMU's own view, not the
+                // commanded echo and not the EC's WMI config). Falls back silently
+                // to the last-commanded display when the table is unavailable.
+                if (tdpMethod == TdpMethod.PawnIO && ryzenSmuService != null && pawnIOAvailable)
+                {
+                    if (ryzenSmuService.TryReadPmTableLimits(out float stapmW, out float fastW, out float slowW))
+                    {
+                        // Lenovo naming: SPL = sustained (STAPM), SPPT = slow PPT,
+                        // FPPT = fast PPT.
+                        CurrentSPL = (int)Math.Round(stapmW);
+                        CurrentSPPT = (int)Math.Round(slowW);
+                        CurrentFPPT = (int)Math.Round(fastW);
+                        var pmTdpString = $"SPL:{CurrentSPL}W SPPT:{CurrentSPPT}W FPPT:{CurrentFPPT}W";
+                        if (pmTdpString != lastTdpString)
+                        {
+                            Logger.Info($"UpdateCurrentTDP (PM table): '{pmTdpString}'");
+                            currentTdp.SetValue(pmTdpString);
+                            lastTdpString = pmTdpString;
+                        }
                     }
                     return;
                 }

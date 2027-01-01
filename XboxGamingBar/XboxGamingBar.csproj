@@ -125,6 +125,7 @@
     <Compile Include="Data\ViiperJoyconGyroPerHalfProperty.cs" />
     <Compile Include="Data\InstallUsbipProperty.cs" />
     <Compile Include="Data\HidHideInstalledProperty.cs" />
+    <Compile Include="Data\GoSDeviceInfoWidgetProperty.cs" />
     <Compile Include="Data\InstallHidHideProperty.cs" />
     <Compile Include="Data\SetupWarningsProperty.cs" />
     <Compile Include="Data\ViiperAlternateGyroConventionProperty.cs" />
@@ -291,6 +292,7 @@
     <Compile Include="Data\TDPProperty.cs" />
     <Compile Include="Data\CurrentTDPProperty.cs" />
     <Compile Include="Data\Base\WidgetControlProperty.cs" />
+    <Compile Include="Data\Base\HelperSync.cs" />
     <Compile Include="Data\Base\WidgetProperties.cs" />
     <Compile Include="Data\Base\WidgetProperty.cs" />
     <Compile Include="Data\Base\WidgetPropertyWithAdditionalUI.cs" />
@@ -378,6 +380,7 @@
     <Compile Include="Features\Navigation\GamingWidget.NavCustomization.cs">
       <DependentUpon>GamingWidget.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Features\Navigation\TriggerPress.cs" />
     <Compile Include="Features\Navigation\GamingWidget.Navigation.cs">
       <DependentUpon>GamingWidget.xaml</DependentUpon>
     </Compile>
@@ -393,6 +396,7 @@
     <Compile Include="Features\Connection\GamingWidget.ApplyProfileTDP.cs">
       <DependentUpon>GamingWidget.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Features\Connection\HelperRelaunch.cs" />
     <Compile Include="Features\Connection\GamingWidget.PipeConnection.cs">
       <DependentUpon>GamingWidget.xaml</DependentUpon>
     </Compile>
@@ -501,6 +505,7 @@
     <Compile Include="Features\Labs\GamingWidget.Labs.cs">
       <DependentUpon>GamingWidget.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Features\Performance\AutoTDPStartup.cs" />
     <Compile Include="Features\Performance\GamingWidget.AutoTDP.cs">
       <DependentUpon>GamingWidget.xaml</DependentUpon>
     </Compile>

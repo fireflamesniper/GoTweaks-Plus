@@ -141,6 +141,24 @@ namespace XboxGamingBar
                 LegionDeviceNameText.Text = name;
                 Logger.Info($"Legion device name set to: {name}");
             }
+
+            // Go S settings card only exists for the Go S (its firmware protocol).
+            if (!string.IsNullOrEmpty(name))
+            {
+                bool isGoS = name.IndexOf("Go S", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (GoSSettingsCard != null)
+                {
+                    GoSSettingsCard.Visibility = isGoS ? Visibility.Visible : Visibility.Collapsed;
+                }
+                // The left/right controller cards describe DETACHABLE halves — the
+                // Go S is unibody, so they can only ever report "Detached" with no
+                // battery or firmware data, which reads as a bug (field video
+                // 2026-08-01). Hide the whole card on Go S.
+                if (LegionControllerHalvesCard != null)
+                {
+                    LegionControllerHalvesCard.Visibility = isGoS ? Visibility.Collapsed : Visibility.Visible;
+                }
+            }
         }
 
         /// <summary>
@@ -162,8 +180,11 @@ namespace XboxGamingBar
         }
 
         /// <summary>
-        /// Shows or hides the Lighting section based on device support.
-        /// Legion Go S has a different HID structure, so RGB lighting control doesn't work.
+        /// Shows or hides the Lighting section based on device support (helper-driven
+        /// via DeviceSupportsRgbLighting). NOTE: the Go S DOES support lighting — it
+        /// has its own command set in LegionGoSController and LegionGoSConfig reports
+        /// SupportsRgbLighting=true, so the section is shown there. (The old comment
+        /// here claimed otherwise and predates that implementation.)
         /// </summary>
         private void SetLightingSectionVisibility(bool visible)
         {
@@ -216,7 +237,7 @@ namespace XboxGamingBar
                 else
                 {
                     if (LegionCalibrateGyroStatus != null)
-                        LegionCalibrateGyroStatus.Text = "Not connected to helper — try again after reconnecting.";
+                        LegionCalibrateGyroStatus.Text = "Not connected to helper. Try again after reconnecting.";
                 }
             }
             catch (Exception ex)
@@ -242,6 +263,22 @@ namespace XboxGamingBar
         }
 
         // ---- Driver Updates (Lenovo) --------------------------------------------------
+
+        private void GoSTestRumble_Click(object sender, Windows.UI.Xaml.RoutedEventArgs e)
+        {
+            try
+            {
+                if (!App.IsConnected) return;
+                App.PipeClient?.SendValueSet(new Windows.Foundation.Collections.ValueSet
+                {
+                    { "Command", (int)Shared.Enums.Command.Set },
+                    { "Function", (int)Shared.Enums.Function.GoS_TestRumble },
+                    { "Content", true }
+                });
+                Logger.Info("Sent GoS_TestRumble to helper");
+            }
+            catch (System.Exception ex) { Logger.Error($"GoSTestRumble_Click failed: {ex.Message}"); }
+        }
 
         private void DriverUpdatesExpandToggle_Click(object sender, Windows.UI.Xaml.RoutedEventArgs e)
         {
@@ -386,13 +423,13 @@ namespace XboxGamingBar
                 string error = GetStr("errorMessage");
 
                 _lastDriverPageUrl = string.IsNullOrEmpty(pageUrl) ? "https://pcsupport.lenovo.com/" : pageUrl;
-                if (DriverUpdatesMachineType != null) DriverUpdatesMachineType.Text = string.IsNullOrEmpty(mt) ? "—" : mt;
+                if (DriverUpdatesMachineType != null) DriverUpdatesMachineType.Text = string.IsNullOrEmpty(mt) ? "-" : mt;
                 if (DriverUpdatesModel != null)
                 {
-                    string modelText = string.IsNullOrEmpty(model) ? (string.IsNullOrEmpty(modelVersion) ? "—" : modelVersion) : model;
+                    string modelText = string.IsNullOrEmpty(model) ? (string.IsNullOrEmpty(modelVersion) ? "-" : modelVersion) : model;
                     DriverUpdatesModel.Text = modelText;
                 }
-                if (DriverUpdatesBios != null) DriverUpdatesBios.Text = string.IsNullOrEmpty(bios) ? "—" : bios;
+                if (DriverUpdatesBios != null) DriverUpdatesBios.Text = string.IsNullOrEmpty(bios) ? "-" : bios;
 
                 if (!isLenovo)
                 {
@@ -431,7 +468,7 @@ namespace XboxGamingBar
                             ReleaseDate = GetD("releaseDate"),
                             DownloadUrl = downloadUrl,
                             Severity = SeverityLabel(GetD("severity")),
-                            InstalledVersion = string.IsNullOrWhiteSpace(installed) ? "—" : installed,
+                            InstalledVersion = string.IsNullOrWhiteSpace(installed) ? "-" : installed,
                             StatusLabel = StatusLabelFor(statusCode),
                             StatusColor = StatusColorFor(statusCode),
                             InstallButtonLabel = installLabel,
@@ -472,7 +509,7 @@ namespace XboxGamingBar
                                 default: unknown++; break;
                             }
                         }
-                        DriverUpdatesStatusText.Text = $"{items.Count} drivers checked — {upToDate} up to date, {update} update available, {notInstalled} not installed, {unknown} unknown.";
+                        DriverUpdatesStatusText.Text = $"{items.Count} drivers checked: {upToDate} up to date, {update} update available, {notInstalled} not installed, {unknown} unknown.";
                     }
                     else if (liveFetch)
                     {
@@ -742,6 +779,7 @@ namespace XboxGamingBar
         {
             try
             {
+                Logger.Info($"QuickDriverUpdatesTile_Click: legionPill visible={LegionNavItem?.Visibility}, checked={LegionNavItem?.IsChecked}");
                 // Switch to Legion tab first (idempotent if already selected). This is
                 // user-driven (they tapped a Quick-tab shortcut), so pre-arm with the
                 // destination tag so the nav drift guard accepts the change.
@@ -853,7 +891,7 @@ namespace XboxGamingBar
                 if (!App.IsConnected)
                 {
                     if (DriverUpdatesStatusText != null)
-                        DriverUpdatesStatusText.Text = "Helper not connected — can't install.";
+                        DriverUpdatesStatusText.Text = "Can't install: helper not connected.";
                     return;
                 }
 
@@ -958,7 +996,7 @@ namespace XboxGamingBar
                 if (!App.IsConnected)
                 {
                     if (DriverUpdatesStatusText != null)
-                        DriverUpdatesStatusText.Text = "Helper not connected — can't install.";
+                        DriverUpdatesStatusText.Text = "Can't install: helper not connected.";
                     return;
                 }
 
@@ -1521,7 +1559,7 @@ namespace XboxGamingBar
             // helper owns the value; its NPC dispatcher will land the right index.
             if (tdpMethod != null && tdpMethod.HasReceivedHelperSync)
             {
-                Logger.Debug("EnsureValidTdpMethodSelected: helper has synced — skipping auto-pick, helper's value will land via NotifyPropertyChanged");
+                Logger.Debug("EnsureValidTdpMethodSelected: helper has synced - skipping auto-pick, helper's value will land via NotifyPropertyChanged");
                 return;
             }
 
@@ -1930,6 +1968,8 @@ namespace XboxGamingBar
         /// </summary>
         private void LegionPerformanceModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
+            if (legionGoDetected?.Value != true) return;
+
             // Check if this change came from a pipe/property sync (not user interaction).
             // When true, TDPModeComboBox_SelectionChanged must skip profile saves to prevent
             // corrupting game profiles with global values during game exit transitions.
@@ -2098,7 +2138,7 @@ namespace XboxGamingBar
             }
 
             // Update TDP slider enabled state based on mode
-            UpdateTDPSliderEnabledState();
+            UpdateTDPSliderEnabledState(modeSelectionChanged: true);
 
             // Apply TDP Boost setting from preset (only for custom presets with TdpBoostEnabled set)
             // This should use software TDP control, so only apply when not using Lenovo hardware modes
@@ -2153,7 +2193,7 @@ namespace XboxGamingBar
         /// For all devices: slider disabled in preset modes (Quiet/Balanced/Performance), enabled in Custom mode
         /// Also updates XY focus bindings to skip disabled TDP slider
         /// </summary>
-        private void UpdateTDPSliderEnabledState()
+        private void UpdateTDPSliderEnabledState(bool modeSelectionChanged = false)
         {
             if (TDPSlider == null) return;
 
@@ -2164,9 +2204,17 @@ namespace XboxGamingBar
                 return;
             }
 
-            // Check if in Custom mode (uses preset system for proper detection)
+            // Balanced is the XAML default. Preserve synced AutoTDP without treating
+            // the Custom selection as a user request to apply a fixed wattage.
+            bool preserveAutoTDP = AutoTDPStartup.ShouldRestoreCustomMode(
+                isInitialSync, modeSelectionChanged, legionGoDetected?.Value, autoTDPEnabled?.Value);
+            if (preserveAutoTDP && TDPModeComboBox != null)
+            {
+                lastTDPModeIndex = GetCustomTdpModeIndex();
+                TDPModeComboBox.SelectedIndex = lastTDPModeIndex;
+            }
+
             bool isCustomMode = IsCustomTdpModeSelected();
-            bool isLegion = legionGoDetected?.Value == true;
 
             // Check if the mode change came from helper pipe sync (not user interaction).
             // When true, widget's profile may have stale values - use helper's property values instead.
@@ -2328,7 +2376,7 @@ namespace XboxGamingBar
                         }
                     }
 
-                    if (AutoTDPToggle != null)
+                    if (AutoTDPToggle != null && !preserveAutoTDP)
                     {
                         isLoadingAutoTDPSettings = true;
                         try

@@ -48,16 +48,61 @@ namespace XboxGamingBar
         private int _pawnIOGfxClkValue = 800;
         private int _pawnIOTctlValue = 95;
 
+        private void PawnIOPmSnapshotRefresh_Click(object sender, RoutedEventArgs e)
+        {
+            _ = UpdatePmTableSnapshot();
+        }
+
+        private async System.Threading.Tasks.Task UpdatePmTableSnapshot()
+        {
+            try
+            {
+                if (!App.IsConnected || PawnIOPmTableText == null) return;
+                var message = new Windows.Foundation.Collections.ValueSet
+                {
+                    { "Command", (int)Shared.Enums.Command.Get },
+                    { "Function", (int)Shared.Enums.Function.PawnIOGetPmSnapshot }
+                };
+                var response = await App.SendMessageAsync(message);
+                if (response != null && response.TryGetValue("Content", out object content))
+                {
+                    PawnIOPmTableText.Text = content?.ToString() ?? "No data";
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug($"UpdatePmTableSnapshot failed: {ex.Message}");
+                if (PawnIOPmTableText != null) PawnIOPmTableText.Text = "Read failed - see widget log";
+            }
+        }
+
         private void EnableDebugToolsToggle_Toggled(object sender, RoutedEventArgs e)
         {
             if (PawnIODebugTools != null)
             {
                 PawnIODebugTools.Visibility = EnableDebugToolsToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
 
+                // Debug-gated helper telemetry (PM-table exploration logging) follows
+                // this toggle. Fire-and-forget: helper doesn't respond.
+                try
+                {
+                    if (App.IsConnected)
+                    {
+                        App.PipeClient?.SendValueSet(new Windows.Foundation.Collections.ValueSet
+                        {
+                            { "Command", (int)Shared.Enums.Command.Set },
+                            { "Function", (int)Shared.Enums.Function.Debug_PmTableTelemetry },
+                            { "Content", EnableDebugToolsToggle.IsOn }
+                        });
+                    }
+                }
+                catch (Exception ex) { Logger.Debug($"Debug telemetry toggle send failed: {ex.Message}"); }
+
                 if (EnableDebugToolsToggle.IsOn)
                 {
                     // Request CPU info from helper
                     _ = UpdatePawnIOCpuInfo();
+                    _ = UpdatePmTableSnapshot();
                 }
             }
         }

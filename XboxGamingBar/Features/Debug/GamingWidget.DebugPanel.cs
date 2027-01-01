@@ -365,7 +365,9 @@ namespace XboxGamingBar
                 try
                 {
                     var version = Windows.ApplicationModel.Package.Current.Id.Version;
-                    AboutVersionText.Text = $"{version.Major}.{version.Minor}.{version.Build}.{version.Revision}";
+                    // Releases are X.Y.Z.0; only test builds have a last number worth showing.
+                    AboutVersionText.Text = $"{version.Major}.{version.Minor}.{version.Build}"
+                        + (version.Revision > 0 ? $".{version.Revision} (test build)" : "");
                 }
                 catch
                 {
@@ -633,7 +635,7 @@ namespace XboxGamingBar
                 using (var httpClient = new HttpClient())
                 {
                     httpClient.DefaultRequestHeaders.Add("User-Agent", "GoTweaks-UpdateChecker");
-                    var response = await httpClient.GetStringAsync("https://api.github.com/repos/corando98/GoTweaks/releases/latest");
+                    var response = await httpClient.GetStringAsync("https://api.github.com/repos/fireflamesniper/GoTweaks-Plus/releases/latest");
 
                     // Parse JSON response using Windows.Data.Json
                     var jsonObject = Windows.Data.Json.JsonObject.Parse(response);
@@ -720,7 +722,7 @@ namespace XboxGamingBar
                     message.Add("Command", (int)Shared.Enums.Command.Set);
                     message.Add("Function", (int)Shared.Enums.Function.InstallUpdate);
                     message.Add("Content", _pendingUpdateZipUrl);
-                    var result = await App.SendMessageAsync(message);
+                    var result = await App.SendMessageAsync(message, UpdateInstallTimeoutMs);
 
                     if (result != null)
                     {
@@ -816,7 +818,7 @@ namespace XboxGamingBar
                     using (var httpClient = new HttpClient())
                     {
                         httpClient.DefaultRequestHeaders.Add("User-Agent", "GoTweaks-UpdateChecker");
-                        var response = await httpClient.GetStringAsync("https://api.github.com/repos/corando98/GoTweaks/releases/latest");
+                        var response = await httpClient.GetStringAsync("https://api.github.com/repos/fireflamesniper/GoTweaks-Plus/releases/latest");
 
                         var jsonObject = Windows.Data.Json.JsonObject.Parse(response);
                         remoteVersion = jsonObject.GetNamedString("tag_name", "");
@@ -983,7 +985,7 @@ namespace XboxGamingBar
                     message.Add("Command", (int)Shared.Enums.Command.Set);
                     message.Add("Function", (int)Shared.Enums.Function.InstallUpdate);
                     message.Add("Content", _pendingUpdateZipUrl);
-                    var result = await App.SendMessageAsync(message);
+                    var result = await App.SendMessageAsync(message, UpdateInstallTimeoutMs);
 
                     if (result != null && result.TryGetValue("UpdateStatus", out object status))
                     {
@@ -996,8 +998,7 @@ namespace XboxGamingBar
                         else if (statusStr.StartsWith("Error"))
                         {
                             Logger.Error($"Update failed: {statusStr}");
-                            UpdateBannerButton.Content = "Failed";
-                            await Task.Delay(2000);
+                            UpdateAvailableText.Text = statusStr;
                             UpdateBannerButton.Content = "Update";
                             UpdateBannerButton.IsEnabled = true;
                         }

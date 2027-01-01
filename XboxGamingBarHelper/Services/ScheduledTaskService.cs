@@ -119,7 +119,7 @@ namespace XboxGamingBarHelper.Services
                     // The deployed helper uses Named Pipes to communicate, which doesn't require package context
                     string expectedPath = HelperDeploymentService.DeployedExePath;
 
-                    bool pathOk = string.Equals(taskPath, expectedPath, StringComparison.OrdinalIgnoreCase);
+                    bool pathOk = HelperStartupRules.TaskPathMatches(taskPath, expectedPath);
                     if (!pathOk)
                     {
                         Logger.Info($"Task path mismatch: Task={taskPath}, Expected={expectedPath}");
@@ -150,10 +150,10 @@ namespace XboxGamingBarHelper.Services
                             // is being blocked (most likely cause: Group Policy enforcement).
                             // Don't churn the task on every helper restart — accept the current
                             // state and warn the user. Helper may not run on battery in this case.
-                            Logger.Warn($"Task still has AC-only battery conditions after recreate attempt this session (DisallowStart={acOnlyDisallowed}, StopOnBattery={acOnlyStops}) — likely Group Policy enforced. Accepting current state to avoid recreate loop. Helper may not run on battery.");
+                            Logger.Warn($"Task still has AC-only battery conditions after recreate attempt this session (DisallowStart={acOnlyDisallowed}, StopOnBattery={acOnlyStops}) - likely Group Policy enforced. Accepting current state to avoid recreate loop. Helper may not run on battery.");
                             return true;
                         }
-                        Logger.Info($"Task has AC-only battery conditions (DisallowStart={acOnlyDisallowed}, StopOnBattery={acOnlyStops}) — will recreate to clear them.");
+                        Logger.Info($"Task has AC-only battery conditions (DisallowStart={acOnlyDisallowed}, StopOnBattery={acOnlyStops}) - will recreate to clear them.");
                         return false;
                     }
 

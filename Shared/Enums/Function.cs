@@ -609,6 +609,22 @@
         Viiper_GyroTuning,          // string - gyroscope tuning matrix + inverts
         Viiper_AccelTuning,         // string - accelerometer tuning matrix + inverts
 
+        // Legion Go S device settings (documented protocol, hid-lenovo-go-s.c).
+        // Values are the firmware's own 0-based indexes.
+        GoS_PollRate,               // int 0..3 = 125/250/500/1000 Hz
+        GoS_DpadMode,               // int 0=8-way, 1=4-way
+        GoS_TouchpadEnabled,        // bool
+        GoS_TouchpadMode,           // int 0=relative, 1=absolute (Windows-mode slot)
+        GoS_MouseWheelStep,         // int 1..5 (scroll notches per wheel step)
+        GoS_ImuEnabled,             // bool - gyro/IMU master enable
+        GoS_ImuBypass,              // bool - raw IMU passthrough into the gamepad HID stream (experimental)
+        GoS_DeviceInfo,             // string - read-only diagnostics (FW, MCU id, touchpad/IMU manufacturer)
+        GoS_TouchpadVibration,      // bool - touchpad haptic feedback (Go S cmd 0x08 0x03)
+        GoS_TestRumble,             // one-shot: pulse the Go S controller rumble (0x04 report validation)
+        Debug_PmTableTelemetry,     // bool - gate the PM-table exploration logging (Enable Debug Tools)
+        PawnIOGetPmSnapshot,        // request/response - formatted live PM-table readout for the debug panel
+
+        // ---- GoTweaks Plus ----
         // Attached-controller auto-off (Legion Go): while the Legion halves are attached to the
         // sides (none detached-and-wireless) and another real gamepad (USB or Bluetooth) is
         // connected, take the Legion pad off the OS (firmware 04/0f vendor-exclusive + VIIPER

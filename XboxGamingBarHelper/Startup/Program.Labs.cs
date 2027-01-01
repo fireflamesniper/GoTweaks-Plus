@@ -553,7 +553,7 @@ namespace XboxGamingBarHelper
             manifest.AppendLine("{");
             manifest.AppendLine($"  \"exportDate\": \"{DateTime.Now:O}\",");
             manifest.AppendLine($"  \"version\": \"1.0\",");
-            manifest.AppendLine($"  \"appVersion\": \"{typeof(Program).Assembly.GetName().Version}\",");
+            manifest.AppendLine($"  \"appVersion\": \"{helperVersion}\",");
 
             // 1. Export per-game profiles
             var srcProfilesFolder = XboxGamingBarHelper.Profile.ProfileManager.GetGameProfilesFolder();
@@ -949,6 +949,11 @@ namespace XboxGamingBarHelper
                         finally { prop.SuppressHardwareApply = false; }
                     };
                     Logger.Info("Labs: Created unified Legion button monitor with battery support");
+
+                    // Drives helper-side scroll repeat for STANDARD gamepad buttons
+                    // mapped to the mouse wheel (Desktop Controls). Depends on the
+                    // monitor's gamepad sample stream, so it starts alongside it.
+                    StartGamepadScrollWatcher();
                 }
 
                 if (!legionButtonMonitorBatteryHooked)
@@ -1218,38 +1223,16 @@ namespace XboxGamingBarHelper
                 if (Settings.LocalSettingsHelper.TryGetValue<string>("ScrollClick_Command", out var clickCommandVal))
                     clickCommand = clickCommandVal;
 
-                // Apply Scroll Up/Down settings (always configure, even when disabled, to clear stale state)
-                if (scrollAction > 0)
+                void Apply(int selection, bool click, string shortcut, string command)
                 {
-                    // Map action index to actionType: 1=Xbox Guide(0), 2=Shortcut(1), 3=Command(2), 4=FocusGoTweaks(3)
-                    int actionType = scrollAction - 1;
-                    string shortcutOrCommand = actionType == 1 ? scrollShortcut : (actionType == 2 ? scrollCommand : "");
-
-                    // Apply to both Up and Down (unified scroll action)
-                    bool successUp = ConfigureLegionScrollRemap("Up", true, actionType, shortcutOrCommand);
-                    bool successDown = ConfigureLegionScrollRemap("Down", true, actionType, shortcutOrCommand);
-                    Logger.Info($"Labs: Loaded Scroll Up/Down remap from settings - Action={scrollAction}, SuccessUp={successUp}, SuccessDown={successDown}");
-                }
-                else
-                {
-                    ConfigureLegionScrollRemap("Up", false, 0, "");
-                    ConfigureLegionScrollRemap("Down", false, 0, "");
-                    Logger.Info("Labs: Scroll Up/Down remap disabled (Action=0)");
+                    var (direction, enabled, actionType) = ScrollWheelRemap.FromSelection(selection, click);
+                    string value = actionType == 1 ? shortcut : (actionType == 2 ? command : "");
+                    bool success = ConfigureLegionScrollRemap(direction, enabled, actionType, value);
+                    Logger.Info($"Labs: Loaded {direction} remap from settings - Action={selection}, Success={success}");
                 }
 
-                // Apply Scroll Click settings (always configure, even when disabled, to clear stale state)
-                if (clickAction > 0)
-                {
-                    int actionType = clickAction - 1;
-                    string shortcutOrCommand = actionType == 1 ? clickShortcut : (actionType == 2 ? clickCommand : "");
-                    bool success = ConfigureLegionScrollRemap("Click", true, actionType, shortcutOrCommand);
-                    Logger.Info($"Labs: Loaded Scroll Click remap from settings - Action={clickAction}, Success={success}");
-                }
-                else
-                {
-                    ConfigureLegionScrollRemap("Click", false, 0, "");
-                    Logger.Info("Labs: Scroll Click remap disabled (Action=0)");
-                }
+                Apply(scrollAction, false, scrollShortcut, scrollCommand);
+                Apply(clickAction, true, clickShortcut, clickCommand);
             }
             catch (Exception ex)
             {

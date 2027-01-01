@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Runs on Linux, macOS and Windows. The app itself needs the UWP toolchain, so this project
+    compiles the platform-free sources directly instead of referencing the app projects.
+    To test more helper logic: move it to a file with no Windows/COM/P-Invoke use and link it here.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>8.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);CA1416;CS0660;CS0661</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\XboxGamingBarHelper\PresentMon\PresentMonCli.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\Services\HelperStartupRules.cs" LinkBase="Startup" />
+    <Compile Include="..\..\XboxGamingBarHelper\Services\LauncherMarker.cs" LinkBase="Startup" />
+    <Compile Include="..\..\XboxGamingBar\Features\Connection\HelperRelaunch.cs" LinkBase="Startup" />
+    <Compile Include="..\..\Shared\**\*.cs" Exclude="..\..\Shared\bin\**;..\..\Shared\obj\**" LinkBase="Shared" />
+    <Compile Include="..\..\XboxGamingBarHelper\Services\GoTweaksUpdateRules.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\Core\VerifiedDownload.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\Settings\UsbipVersions.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\Power\AwakeIdleTracker.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\Power\PowerSourceValues.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\IPC\OutgoingQueue.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\AutoTDP\FrameClock.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBarHelper\Performance\Sensors\WindowsGpuTemperature.cs" LinkBase="Helper" />
+    <Compile Include="..\..\XboxGamingBar\Data\Base\HelperSync.cs" LinkBase="Widget" />
+    <Compile Include="..\..\XboxGamingBar\Features\Performance\AutoTDPStartup.cs" LinkBase="Widget" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="NLog" Version="6.0.4" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+</Project>

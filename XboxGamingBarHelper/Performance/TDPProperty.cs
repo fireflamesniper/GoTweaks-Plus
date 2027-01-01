@@ -30,7 +30,7 @@ namespace XboxGamingBarHelper.Performance
         {
             // Ignore widget messages with timestamps older than our last profile-applied timestamp
             // This prevents stale widget messages from overwriting profile TDP
-            if (updatedTime > 0 && updatedTime < profileAppliedTimestamp)
+            if (updatedTime > 0 && updatedTime < profileAppliedTimestamp && !IsFromBeforeClockChange(profileAppliedTimestamp))
             {
                 Logger.Debug($"Ignoring TDP update with stale timestamp {updatedTime} < {profileAppliedTimestamp}");
                 return false;
@@ -53,7 +53,8 @@ namespace XboxGamingBarHelper.Performance
 
                 Logger.Info($"Force applying initial TDP value: {intValue}W");
                 // Apply TDP directly to hardware, bypassing the cache check
-                Manager.SetTDP(intValue);
+                if (!Manager.IsAutoTDPActive)
+                    Manager.SetTDP(intValue);
             }
 
             return base.SetValue(newValue, updatedTime);

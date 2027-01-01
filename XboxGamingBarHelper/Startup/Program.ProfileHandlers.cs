@@ -71,6 +71,20 @@ namespace XboxGamingBarHelper
             {
                 var cfg = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, bool>>(configJson);
                 if (cfg == null) return;
+                // Snapshot the pre-update flags: a flag flipping OFF->ON while a
+                // per-game profile is active must CAPTURE the current live value
+                // into that profile. Without this, enabling e.g. "Save TDP"
+                // mid-game only routes FUTURE changes - the current level never
+                // lands in the profile, so the next profile re-apply (game
+                // restart) reverts it and the user has to set it again.
+                // (Diego repro 2026-08-03.)
+                bool wasTDP = ProfileSaveFlagsState.TDP;
+                bool wasCPUBoost = ProfileSaveFlagsState.CPUBoost;
+                bool wasCPUEPP = ProfileSaveFlagsState.CPUEPP;
+                bool wasNintendo = ProfileSaveFlagsState.NintendoLayout;
+                bool wasVibration = ProfileSaveFlagsState.Vibration;
+                bool wasLighting = ProfileSaveFlagsState.Lighting;
+
                 if (cfg.TryGetValue("TDP", out var v1)) ProfileSaveFlagsState.TDP = v1;
                 if (cfg.TryGetValue("CPUBoost", out var v2)) ProfileSaveFlagsState.CPUBoost = v2;
                 if (cfg.TryGetValue("CPUEPP", out var v3)) ProfileSaveFlagsState.CPUEPP = v3;
@@ -87,6 +101,8 @@ namespace XboxGamingBarHelper
                 if (cfg.TryGetValue("Vibration", out var v16)) ProfileSaveFlagsState.Vibration = v16;
                 if (cfg.TryGetValue("Lighting", out var v17)) ProfileSaveFlagsState.Lighting = v17;
                 if (cfg.TryGetValue("ButtonMappings", out var v18)) ProfileSaveFlagsState.ButtonMappings = v18;
+                CaptureNewlyEnabledFlagsIntoProfile(wasTDP, wasCPUBoost, wasCPUEPP, wasNintendo, wasVibration, wasLighting);
+
                 Logger.Info("Applied ProfileSaveFlags from widget "
                     + $"(TDP={ProfileSaveFlagsState.TDP}, CPUBoost={ProfileSaveFlagsState.CPUBoost}, "
                     + $"CPUEPP={ProfileSaveFlagsState.CPUEPP}, "
@@ -97,6 +113,71 @@ namespace XboxGamingBarHelper
             catch (Exception ex)
             {
                 Logger.Error($"ApplyProfileSaveFlags: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// For each helper-routed save flag that just flipped OFF->ON while a
+        /// per-game profile is active, write the current live value into that
+        /// profile immediately. The GameProfileProperty setters do their own
+        /// equality check + debounced Save(), so redundant captures are free.
+        /// Categories consulted widget-side (FPSLimit, OSPowerMode, HDR,
+        /// Resolution, RefreshRate, OverlayLevel, ...) are captured by the widget.
+        /// </summary>
+        private static void CaptureNewlyEnabledFlagsIntoProfile(
+            bool wasTDP, bool wasCPUBoost, bool wasCPUEPP,
+            bool wasNintendo, bool wasVibration, bool wasLighting)
+        {
+            try
+            {
+                if (profileManager == null || profileManager.CurrentProfile.IsGlobalProfile)
+                    return; // no per-game profile active - nothing to capture into
+
+                var cur = profileManager.CurrentProfile;
+                string game = cur.GameId.Name;
+
+                if (!wasTDP && ProfileSaveFlagsState.TDP && performanceManager != null)
+                {
+                    Logger.Info($"Save-TDP enabled mid-profile: capturing current TDP={performanceManager.TDP.Value}W into '{game}'");
+                    cur.TDP = performanceManager.TDP;
+                    cur.TDPBoostEnabled = performanceManager.TDPBoostEnabled.Value;
+                    cur.TDPBoostSPPT = performanceManager.TDPBoostSPPT.Value;
+                    cur.TDPBoostFPPT = performanceManager.TDPBoostFPPT.Value;
+                }
+                if (!wasCPUBoost && ProfileSaveFlagsState.CPUBoost && powerManager != null)
+                {
+                    Logger.Info($"Save-CPUBoost enabled mid-profile: capturing current value into '{game}'");
+                    cur.CPUBoost = powerManager.CPUBoost;
+                }
+                if (!wasCPUEPP && ProfileSaveFlagsState.CPUEPP && powerManager != null)
+                {
+                    Logger.Info($"Save-CPUEPP enabled mid-profile: capturing current value into '{game}'");
+                    cur.CPUEPP = powerManager.CPUEPP;
+                }
+                if (!wasNintendo && ProfileSaveFlagsState.NintendoLayout && legionManager != null)
+                {
+                    Logger.Info($"Save-NintendoLayout enabled mid-profile: capturing current value into '{game}'");
+                    cur.LegionNintendoLayout = legionManager.LegionNintendoLayout.Value;
+                }
+                if (!wasVibration && ProfileSaveFlagsState.Vibration && legionManager != null)
+                {
+                    Logger.Info($"Save-Vibration enabled mid-profile: capturing current values into '{game}'");
+                    cur.LegionVibration = legionManager.LegionVibration.Value;
+                    cur.LegionVibrationMode = legionManager.LegionVibrationMode.Value;
+                }
+                if (!wasLighting && ProfileSaveFlagsState.Lighting && legionManager != null)
+                {
+                    Logger.Info($"Save-Lighting enabled mid-profile: capturing current values into '{game}'");
+                    cur.LegionLightMode = legionManager.LegionLightMode.Value;
+                    cur.LegionLightColor = legionManager.LegionLightColor.Value;
+                    cur.LegionLightBrightness = legionManager.LegionLightBrightness.Value;
+                    cur.LegionLightSpeed = legionManager.LegionLightSpeed.Value;
+                    cur.LegionPowerLight = legionManager.LegionPowerLight.Value;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"CaptureNewlyEnabledFlagsIntoProfile: {ex.Message}");
             }
         }
 
@@ -533,19 +614,19 @@ namespace XboxGamingBarHelper
                     if (currentMode != savedMode.Value)
                     {
                         Logger.Info($"Restoring global profile performance mode ({savedMode.Value}) (was {currentMode})");
-                        legionManager.LegionPerformanceMode.SetValue(savedMode.Value);
+                        legionManager.LegionPerformanceMode.SetValueNow(savedMode.Value);
                     }
                 }
             }
 
             performanceManager.TDP.SetProfileValue(profileManager.GlobalProfile.TDP);
-            performanceManager.TDPBoostEnabled.SetValue(profileManager.GlobalProfile.TDPBoostEnabled);
+            performanceManager.TDPBoostEnabled.SetValueNow(profileManager.GlobalProfile.TDPBoostEnabled);
             // Per-profile boost deltas must come along on helper-side switches too —
             // previously only the widget pushed them, so with the widget closed the
             // previous profile's deltas stuck. Set BEFORE the SetTDP below (its
             // debounce-fire reads these properties).
-            performanceManager.TDPBoostSPPT.SetValue(profileManager.GlobalProfile.TDPBoostSPPT);
-            performanceManager.TDPBoostFPPT.SetValue(profileManager.GlobalProfile.TDPBoostFPPT);
+            performanceManager.TDPBoostSPPT.SetValueNow(profileManager.GlobalProfile.TDPBoostSPPT);
+            performanceManager.TDPBoostFPPT.SetValueNow(profileManager.GlobalProfile.TDPBoostFPPT);
             // Unconditional hardware re-apply: when the outgoing and incoming profiles
             // have EQUAL TDP but different boost, TDP.SetProfileValue equality-skips
             // (no SetTDP queued) and the boost property's own re-apply is suppressed
@@ -554,15 +635,45 @@ namespace XboxGamingBarHelper
             // time, so this single call closes the window; the 150ms debounce dedupes
             // against any apply already in flight.
             performanceManager.SetTDP(performanceManager.TDP.Value);
-            powerManager.CPUBoost.SetValue(profileManager.GlobalProfile.CPUBoost);
-            powerManager.CPUEPP.SetValue(profileManager.GlobalProfile.CPUEPP);
-            profileManager.PerGameProfile.SetValue(false);
+            powerManager.CPUBoost.SetValueNow(profileManager.GlobalProfile.CPUBoost);
+            powerManager.CPUEPP.SetValueNow(profileManager.GlobalProfile.CPUEPP);
+            profileManager.PerGameProfile.SetValueNow(false);
 
             // Apply Legion controller settings from global profile
             if (legionManager != null)
             {
                 ApplyLegionControllerSettingsFromProfile();
             }
+        }
+
+        /// <summary>
+        /// Applies TDP, boost and EPP of the current profile. A setting whose "save in profile"
+        /// option is off is never stored for a game, so it comes from the global profile; the
+        /// game profile may still hold an old value.
+        /// Must be called within isApplyingProfile = true context, after the AutoTDP settings.
+        /// </summary>
+        private static void ApplyPowerSettingsFromProfile()
+        {
+            Shared.Data.GameProfile current = profileManager.CurrentProfile.Value;
+            Shared.Data.GameProfile global = current;
+            if (!current.IsGlobalProfile
+                && !(ProfileSaveFlagsState.TDP && ProfileSaveFlagsState.CPUBoost && ProfileSaveFlagsState.CPUEPP))
+            {
+                profileManager.RefreshGlobalProfile();
+                global = profileManager.GlobalProfile;
+            }
+
+            Shared.Data.GameProfile tdp = ProfileSaveFlagsState.TDP ? current : global;
+            // SetProfileValue: the profile's TDP wins over widget messages still on their way.
+            performanceManager.TDP.SetProfileValue(tdp.TDP);
+            performanceManager.TDPBoostEnabled.SetValueNow(tdp.TDPBoostEnabled);
+            performanceManager.TDPBoostSPPT.SetValueNow(tdp.TDPBoostSPPT);
+            performanceManager.TDPBoostFPPT.SetValueNow(tdp.TDPBoostFPPT);
+            // Same TDP with a different boost still has to reach the hardware
+            // (see RestoreGlobalProfileSettings).
+            performanceManager.SetTDP(performanceManager.TDP.Value);
+            powerManager.CPUBoost.SetValueNow((ProfileSaveFlagsState.CPUBoost ? current : global).CPUBoost);
+            powerManager.CPUEPP.SetValueNow((ProfileSaveFlagsState.CPUEPP ? current : global).CPUEPP);
         }
 
         private static void CurrentProfile_PropertyChanged(object sender, PropertyChangedEventArgs e)
@@ -596,7 +707,7 @@ namespace XboxGamingBarHelper
                                 if (currentMode != savedMode.Value)
                                 {
                                     Logger.Info($"Switching to saved performance mode ({savedMode.Value}) for per-game profile (was {currentMode})");
-                                    legionManager.LegionPerformanceMode.SetValue(savedMode.Value);
+                                    legionManager.LegionPerformanceMode.SetValueNow(savedMode.Value);
                                 }
                             }
                             else
@@ -607,7 +718,7 @@ namespace XboxGamingBarHelper
                                 if (currentMode != 255)
                                 {
                                     Logger.Info($"Per-game profile has no saved LegionPerformanceMode, auto-switching to Custom mode (was {currentMode}) to enable TDP control");
-                                    legionManager.LegionPerformanceMode.SetValue(255);
+                                    legionManager.LegionPerformanceMode.SetValueNow(255);
                                 }
                                 else
                                 {
@@ -625,16 +736,8 @@ namespace XboxGamingBarHelper
 
                         // Use SetProfileValue to ensure profile TDP takes precedence over in-flight widget messages
                         // All settings applied atomically under lock to prevent cross-contamination
-                        performanceManager.TDP.SetProfileValue(profileManager.CurrentProfile.TDP);
-                        performanceManager.TDPBoostEnabled.SetValue(profileManager.CurrentProfile.TDPBoostEnabled);
-                        performanceManager.TDPBoostSPPT.SetValue(profileManager.CurrentProfile.TDPBoostSPPT);
-                        performanceManager.TDPBoostFPPT.SetValue(profileManager.CurrentProfile.TDPBoostFPPT);
-                        // Unconditional re-apply — closes the equal-TDP/different-boost
-                        // stale-SPPT/FPPT window (see RestoreGlobalProfileSettings).
-                        performanceManager.SetTDP(performanceManager.TDP.Value);
-                        powerManager.CPUBoost.SetValue(profileManager.CurrentProfile.CPUBoost);
-                        powerManager.CPUEPP.SetValue(profileManager.CurrentProfile.CPUEPP);
-                        profileManager.PerGameProfile.SetValue(profileManager.CurrentProfile.Use);
+                        ApplyPowerSettingsFromProfile();
+                        profileManager.PerGameProfile.SetValueNow(profileManager.CurrentProfile.Use);
 
                         // Apply Legion controller settings from profile (both global and per-game)
                         if (legionManager != null)
@@ -675,6 +778,7 @@ namespace XboxGamingBarHelper
                     if (!systemManager.RunningGame.Value.IsValid())
                     {
                         Logger.Info("Ignoring PerGameProfile=true - no valid game running (stale message)");
+                        profileManager.PerGameProfile.SetValueNow(false); // the toggle shows the real state
                         return;
                     }
 
@@ -702,7 +806,7 @@ namespace XboxGamingBarHelper
                             if (legionManager.LegionPerformanceMode.Value != savedMode.Value)
                             {
                                 Logger.Info($"Applying saved performance mode ({savedMode.Value}) for per-game profile '{systemManager.RunningGame.Value.GameId.Name}'");
-                                legionManager.LegionPerformanceMode.SetValue(savedMode.Value);
+                                legionManager.LegionPerformanceMode.SetValueNow(savedMode.Value);
                             }
                             else
                             {
@@ -712,7 +816,7 @@ namespace XboxGamingBarHelper
                         else if (legionManager.LegionPerformanceMode.Value != 255)
                         {
                             Logger.Info("Switching to Custom TDP mode for new per-game profile (no saved mode)");
-                            legionManager.LegionPerformanceMode.SetValue(255);
+                            legionManager.LegionPerformanceMode.SetValueNow(255);
                         }
                     }
 
@@ -724,15 +828,7 @@ namespace XboxGamingBarHelper
                     ApplyAutoTDPSettingsFromProfile();
                     performanceManager.IsAutoTDPActive = false;
 
-                    performanceManager.TDP.SetProfileValue(gameProfile.TDP);
-                    performanceManager.TDPBoostEnabled.SetValue(gameProfile.TDPBoostEnabled);
-                    performanceManager.TDPBoostSPPT.SetValue(gameProfile.TDPBoostSPPT);
-                    performanceManager.TDPBoostFPPT.SetValue(gameProfile.TDPBoostFPPT);
-                    // Unconditional re-apply — closes the equal-TDP/different-boost
-                    // stale-SPPT/FPPT window (see RestoreGlobalProfileSettings).
-                    performanceManager.SetTDP(performanceManager.TDP.Value);
-                    powerManager.CPUBoost.SetValue(gameProfile.CPUBoost);
-                    powerManager.CPUEPP.SetValue(gameProfile.CPUEPP);
+                    ApplyPowerSettingsFromProfile();
                 }
                 else
                 {
@@ -762,6 +858,7 @@ namespace XboxGamingBarHelper
                                 if (secondsSinceSwitch < 2)
                                 {
                                     Logger.Info($"Ignoring stale PerGameProfile=false - game '{runningGameName}' still running, recent switch {secondsSinceSwitch:F1}s ago");
+                                    profileManager.PerGameProfile.SetValueNow(true); // the toggle shows the real state
                                     return;
                                 }
                                 Logger.Info($"Honoring PerGameProfile=false while game '{runningGameName}' is running (user toggle, {secondsSinceSwitch:F1}s since last switch)");
@@ -905,14 +1002,11 @@ namespace XboxGamingBarHelper
 
         private static void RunningGame_PropertyChanged(object sender, PropertyChangedEventArgs e)
         {
-            // #66: drive PresentMon subprocess lifecycle from the same RunningGame signal.
-            // Wrap in try/catch in the caller so PresentMon faults never break profile flow.
-            OnRunningGameChangedForPresentMon();
-
             // Prevent reentrant profile handling
             if (isApplyingProfile)
             {
                 Logger.Debug("Skipping RunningGame_PropertyChanged - already applying profile");
+                OnRunningGameChangedForPresentMon();
                 return;
             }
 
@@ -922,6 +1016,9 @@ namespace XboxGamingBarHelper
                 if (systemManager.RunningGame.Value.IsValid())
                 {
                     bool gameHasActiveProfile = false;
+                    // A game is running, so the base profile is the in-game global one. Before
+                    // anything is applied: settings not saved per game are read from it.
+                    bool baseProfileChanged = SyncBaseProfile();
                     if (profileManager.TryGetProfile(systemManager.RunningGame.Value.GameId, out var runningGameProfile))
                     {
                         if (runningGameProfile.Use)
@@ -945,23 +1042,20 @@ namespace XboxGamingBarHelper
                                     if (legionManager.LegionPerformanceMode.Value != savedMode.Value)
                                     {
                                         Logger.Info($"Applying saved performance mode ({savedMode.Value}) for game '{systemManager.RunningGame.Value.GameId.Name}'");
-                                        legionManager.LegionPerformanceMode.SetValue(savedMode.Value);
+                                        legionManager.LegionPerformanceMode.SetValueNow(savedMode.Value);
                                     }
                                 }
                                 else if (legionManager.LegionPerformanceMode.Value != 255)
                                 {
                                     Logger.Info("Switching to Custom TDP mode for game profile (no saved mode)");
-                                    legionManager.LegionPerformanceMode.SetValue(255);
+                                    legionManager.LegionPerformanceMode.SetValueNow(255);
                                 }
                             }
 
                             ApplyAutoTDPSettingsFromProfile();
                             performanceManager.IsAutoTDPActive = false;
 
-                            performanceManager.TDP.SetProfileValue(runningGameProfile.TDP);
-                            performanceManager.TDPBoostEnabled.SetValue(runningGameProfile.TDPBoostEnabled);
-                            powerManager.CPUBoost.SetValue(runningGameProfile.CPUBoost);
-                            powerManager.CPUEPP.SetValue(runningGameProfile.CPUEPP);
+                            ApplyPowerSettingsFromProfile();
 
                             if (legionManager != null)
                             {
@@ -985,9 +1079,7 @@ namespace XboxGamingBarHelper
                     // Without the gameHasActiveProfile check, re-firing for the SAME game
                     // (e.g., foreground change) would incorrectly restore global and cause
                     // per-game AutoTDP settings to bleed into the global profile.
-                    // A game is running, so the base profile is the in-game global one. If we
-                    // were on the Desktop profile, an unprofiled game must switch to global.
-                    bool baseProfileChanged = SyncBaseProfile();
+                    // If we were on the Desktop profile, an unprofiled game must switch to global.
                     if (!gameHasActiveProfile && (baseProfileChanged || !profileManager.CurrentProfile.IsGlobalProfile))
                     {
                         Logger.Info($"Previous game had per-game profile active, restoring global profile for {systemManager.RunningGame.GameId}");
@@ -1018,6 +1110,8 @@ namespace XboxGamingBarHelper
             {
                 profileSwitchTime = DateTime.UtcNow;
                 isApplyingProfile = false;
+                // Queue teardown even if profile restoration failed.
+                OnRunningGameChangedForPresentMon();
             }
         }
 

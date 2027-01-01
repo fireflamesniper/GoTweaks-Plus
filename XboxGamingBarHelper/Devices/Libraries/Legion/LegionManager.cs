@@ -1,6 +1,7 @@
 ﻿using NLog;
 using Shared.Data;
 using Shared.Enums;
+using Shared.Utilities;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -36,6 +37,22 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
         /// and replay joystick-as-mouse firmware state.
         /// </summary>
         public event Action ControllerReconnected;
+
+        /// <summary>
+        /// Fired when a half's docked/detached state changes (parsed from the b0:01
+        /// status frame). Suppression subscribes to re-run its enable pass: the
+        /// enable-time detached probe RACES this discovery on helper start (field
+        /// log 2026-07-30: enable at 13:22:28.53 chose hideMode=1, dock state
+        /// "L=detached R=detached" arrived at 13:22:28.72), leaving the Xbox bridge
+        /// devnode uncloaked until the next unrelated re-assert.
+        /// </summary>
+        public event Action ControllerDockStateChanged;
+
+        internal void RaiseControllerDockStateChanged()
+        {
+            try { ControllerDockStateChanged?.Invoke(); }
+            catch (Exception ex) { Logger.Warn($"ControllerDockStateChanged handler threw: {ex.Message}"); }
+        }
         private bool isControllerConnected = false;
         private bool isGoSControllerConnected = false;  // Tracks Go S RGB controller connection
 
@@ -105,7 +122,10 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
         private LegionGo2EcAccess legionEcAccess; // lazily initialized when fanCurveUnlocked first toggled on
         private System.Threading.Timer ecFanCurveTimer; // 3s tick that re-applies the curve via direct EC write
         private const int EC_FAN_TICK_MS = 3000;
-        private const int EC_FAN_MAX_RPM = 7000; // empirical Legion Go 2 fan ceiling — 100% on the curve maps to this
+        private readonly object ecFanLock = new object();
+        private DateTime ecLastTempUtc;
+        private DateTime ecNextReinitUtc;
+        private const int EC_FAN_MAX_RPM = LegionFanSpeed.MaxRpm; // empirical Legion Go 2 fan ceiling — 100% on the curve maps to this
         private static readonly int[] LegionFanCurveTemps = { 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
 
         // Anchor-point hysteresis state (Rodpad LeGo2-Fan-Control pattern). The fan target
@@ -442,33 +462,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 fanCurveTimer.Stop();
                 Logger.Info($"[TIMING] LegionManager.FanCurve read: {fanCurveTimer.ElapsedMilliseconds}ms");
 
-                // Write the loaded fan curve to hardware now. Without this the saved curve
-                // only lived in memory + LocalSettings — it got pushed to the widget via
-                // LegionFanCurveData.EnableDeviceWrites() but never reached the controller.
-                // Users reported "fan curve not working at all anymore" because the device
-                // kept running its firmware default; the user's curve only applied if they
-                // nudged the slider manually after the ~5 s startup grace period.
-                //
-                // Skip if we're reading in a performance mode that isn't Custom (255) —
-                // preset modes (Quiet=1, Balanced=2, Performance=3) have their own
-                // hardware-managed curves and writing here would be ignored anyway, but
-                // logging the skip is useful for triage.
-                try
-                {
-                    var result = wmiService?.SetFanCurve(fanCurve);
-                    if (result.HasValue && result.Value.Success)
-                    {
-                        Logger.Info($"Fan curve applied to hardware on startup: [{string.Join(",", fanCurve)}]%");
-                    }
-                    else if (result.HasValue)
-                    {
-                        Logger.Warn($"Fan curve startup apply failed: {result.Value.Message}");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warn($"Fan curve startup apply threw: {ex.Message}");
-                }
+                // It is written to the device further down, once the real mode is known.
             }
             string fanCurveString = string.Join(",", fanCurve.Select(v => (int)v));
             LegionFanCurveData = new LegionFanCurveDataProperty(fanCurveString, this);
@@ -532,7 +526,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 if (Settings.LocalSettingsHelper.TryGetValue("LegionChargeLimit", out bool desiredChargeLimit)
                     && desiredChargeLimit && !chargeLimitEnabled && wmiService != null)
                 {
-                    Logger.Info("Battery charge limit: persisted preference is ON but EC reads off — re-applying.");
+                    Logger.Info("Battery charge limit: persisted preference is ON but EC reads off - re-applying.");
                     var reapply = wmiService.SetBatteryChargeLimit(true);
                     if (reapply.Success)
                     {
@@ -581,6 +575,9 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             // Initialize stick deadzone properties
             LegionLeftStickDeadzone = new LegionLeftStickDeadzoneProperty(leftStickDeadzone, this);
             LegionRightStickDeadzone = new LegionRightStickDeadzoneProperty(rightStickDeadzone, this);
+
+            // Legion Go S device settings (poll rate, d-pad mode, touchpad, IMU, diagnostics)
+            InitGoSSettingsProperties();
 
             // Initialize trigger travel properties
             LegionLeftTriggerStart = new LegionLeftTriggerStartProperty(0, this);
@@ -718,6 +715,9 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 {
                     Logger.Warn($"Failed to reload fan curve / unlock state for actual mode {performanceMode}: {ex.Message}");
                 }
+
+                // A saved Custom curve has to be written again after a restart.
+                WriteOwnCurveToFirmware("startup");
             }
 
             // Enable fan curve device writes after startup grace period (only for Legion Go)
@@ -741,7 +741,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             // initial property value already matches the persisted state.
             if (fanCurveUnlocked && isLegionGoDetected)
             {
-                Logger.Info("LegionUnlockFanCurve persisted as on — bootstrapping EC override path post-construction.");
+                Logger.Info("LegionUnlockFanCurve persisted as on - bootstrapping EC override path post-construction.");
                 EnsureEcOverrideRunning();
             }
 
@@ -856,6 +856,9 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                                 // frames don't apply on this device.
                                 Labs.LegionButtonMonitor.GoSAutoSleepWriter =
                                     (min) => goSController?.SetAutoSleepTime(min) ?? false;
+                                // Delayed one-shot: device diagnostics + persisted
+                                // Go S settings reapply + config readback logging.
+                                ApplyGoSDeviceSettingsOnConnect();
                             }
                             else
                             {
@@ -1627,6 +1630,11 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 {
                     // Mode was already set optimistically, just log success
                     Logger.Info($"Performance mode set to {tdpMode}");
+                    if (mode == 255)
+                    {
+                        performanceManager?.ReapplyTDPAfterCustomMode();
+                        WriteOwnCurveToFirmware("Custom mode");
+                    }
 
                     // NOTE: We do NOT reset the fan curve when switching to preset modes.
                     // The hardware's preset modes (Quiet, Balanced, Performance) have their own
@@ -1666,6 +1674,9 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                     Logger.Info($"Skipping SetCustomTDP({slow}, {fast}, {peak}) - not in Custom mode (current mode: {performanceMode})");
                     return;
                 }
+
+                // A repeat that still waits would put the previous values back over these.
+                CancelTDPReapply();
 
                 // If there's a pending Custom mode change waiting on debounce, apply it immediately
                 // This ensures the hardware is in Custom mode before we try to set TDP values
@@ -1719,11 +1730,14 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                     {
                         Logger.Warn("Hardware did not confirm Custom mode within 500ms, applying TDP anyway and scheduling reapply");
                         // Apply TDP values now and schedule a reapply to ensure they stick
+                        WriteOwnCurveToFirmware("Custom mode");
                         ApplyTDPValues(slow, fast, peak);
                         ScheduleTDPReapply(slow, fast, peak);
                         return;
                     }
                 }
+
+                if (flushedModeChange) WriteOwnCurveToFirmware("Custom mode");
 
                 // Apply TDP values
                 ApplyTDPValues(slow, fast, peak);
@@ -1810,22 +1824,23 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             pendingTdpFast = fast;
             pendingTdpPeak = peak;
 
-            // Cancel any existing timer
-            if (tdpReapplyTimer != null)
-            {
-                tdpReapplyTimer.Stop();
-                tdpReapplyTimer.Dispose();
-            }
+            CancelTDPReapply();
 
             // Create new timer for 5 seconds
-            tdpReapplyTimer = new System.Timers.Timer(5000);
-            tdpReapplyTimer.AutoReset = false;
-            tdpReapplyTimer.Elapsed += (sender, e) =>
+            var timer = new System.Timers.Timer(5000);
+            tdpReapplyTimer = timer;
+            timer.AutoReset = false;
+            timer.Elapsed += (sender, e) =>
             {
                 try
                 {
-                    Logger.Info($"Reapplying TDP after mode change: SPL={pendingTdpSlow}W, SPPL={pendingTdpFast}W, FPPT={pendingTdpPeak}W");
-                    ApplyTDPValues(pendingTdpSlow, pendingTdpFast, pendingTdpPeak);
+                    // Replaced by newer values, or the mode has its own limits again.
+                    lock (tdpReapplyLock)
+                    {
+                        if (tdpReapplyTimer != timer || performanceMode != 255) return;
+                        Logger.Info($"Reapplying TDP after mode change: SPL={pendingTdpSlow}W, SPPL={pendingTdpFast}W, FPPT={pendingTdpPeak}W");
+                        ApplyTDPValues(pendingTdpSlow, pendingTdpFast, pendingTdpPeak);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1833,12 +1848,20 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 }
                 finally
                 {
-                    tdpReapplyTimer?.Dispose();
-                    tdpReapplyTimer = null;
+                    timer.Dispose();
+                    System.Threading.Interlocked.CompareExchange(ref tdpReapplyTimer, null, timer);
                 }
             };
-            tdpReapplyTimer.Start();
+            timer.Start();
             Logger.Info("Scheduled TDP reapply in 5 seconds");
+        }
+
+        private readonly object tdpReapplyLock = new object();
+
+        // Waits for a repeat that is already running, so the newer values come last.
+        private void CancelTDPReapply()
+        {
+            lock (tdpReapplyLock) System.Threading.Interlocked.Exchange(ref tdpReapplyTimer, null)?.Dispose();
         }
 
         /// <summary>
@@ -1996,7 +2019,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             }
             else
             {
-                Logger.Info("Fan curve override locked — stopping EC override loop, returning fan to firmware control.");
+                Logger.Info("Fan curve override locked - stopping EC override loop, returning fan to firmware control.");
                 StopEcFanCurveLoop();
             }
 
@@ -2004,11 +2027,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             // Lenovo's Fan_Set_Table is idempotent; firmware re-evaluates on each call.
             try
             {
-                if (wmiService != null && fanCurve != null && fanCurve.Length == 10)
-                {
-                    var result = wmiService.SetFanCurve(fanCurve);
-                    Logger.Info($"Fan curve re-applied after unlock toggle: {result.Message}");
-                }
+                WriteOwnCurveToFirmware("unlock toggle");
             }
             catch (Exception ex)
             {
@@ -2067,8 +2086,9 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 var legacy = TryLoadCurveFromKey("LegionFanCurve");
                 if (legacy != null)
                 {
+                    // Saved for every mode: once one of them is, the old key is not read any more.
                     foreach (int mode in AllPerformanceModes)
-                        fanCurvesByMode[mode] = (ushort[])legacy.Clone();
+                        SaveCurveForMode(mode, legacy);
                     Logger.Info($"Migrated legacy LegionFanCurve into per-mode slots: [{string.Join(",", legacy)}]%");
                 }
             }
@@ -2112,7 +2132,10 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 try { Settings.LocalSettingsHelper.TryGetValue<bool>("LegionUnlockFanCurve", out legacy); }
                 catch { }
                 foreach (int mode in AllPerformanceModes)
-                    ecOverrideByMode[mode] = legacy;
+                {
+                    if (legacy) SaveOverrideForMode(mode, true);
+                    else ecOverrideByMode[mode] = false;
+                }
                 if (legacy) Logger.Info($"Migrated legacy LegionUnlockFanCurve=true into all per-mode slots");
             }
 
@@ -2223,7 +2246,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 }
                 else
                 {
-                    Logger.Info($"Per-mode unlock saved for mode {mode}: {(unlocked ? "ON" : "off")} (not active — no EC change)");
+                    Logger.Info($"Per-mode unlock saved for mode {mode}: {(unlocked ? "ON" : "off")} (not active - no EC change)");
                 }
             }
             catch (Exception ex)
@@ -2343,7 +2366,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 }
                 else if (ecFanCurveTimer != null)
                 {
-                    Logger.Info($"Mode {newMode} has EC override off — stopping loop, restoring firmware fan control.");
+                    Logger.Info($"Mode {newMode} has EC override off - stopping loop, restoring firmware fan control.");
                     StopEcFanCurveLoop();
                 }
 
@@ -2372,25 +2395,25 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
         // bootstrap when fanCurveUnlocked was persisted as true.
         private void EnsureEcOverrideRunning()
         {
-            Logger.Warn("Fan curve override UNLOCKED — initialising direct EC access path via signed PawnIO LpcIO module.");
+            Logger.Warn("Fan curve override UNLOCKED - initialising direct EC access path via signed PawnIO LpcIO module.");
 
             if (legionEcAccess == null)
                 legionEcAccess = new LegionGo2EcAccess();
 
             if (!legionEcAccess.IsAvailable && !legionEcAccess.Initialize())
             {
-                Logger.Warn("EC access initialisation failed — falling through to WMI Fan_Set_Table. Check PawnIO driver is installed.");
+                Logger.Warn("EC access initialisation failed - falling through to WMI Fan_Set_Table. Check PawnIO driver is installed.");
                 return;
             }
 
             int currentRpm = legionEcAccess.GetCurrentFanRpm();
             if (currentRpm < 0)
             {
-                Logger.Warn("EC access loaded but ReadWord(0xC6C0) returned error — mailbox protocol may not match this firmware revision. Will fall through to WMI for now.");
+                Logger.Warn("EC access loaded but ReadWord(0xC6C0) returned error - mailbox protocol may not match this firmware revision. Will fall through to WMI for now.");
                 return;
             }
 
-            Logger.Info($"EC access verified — current fan RPM via 0xC6C0 = {currentRpm}. Starting curve-driven EC override loop ({EC_FAN_TICK_MS}ms tick).");
+            Logger.Info($"EC access verified - current fan RPM via 0xC6C0 = {currentRpm}. Starting curve-driven EC override loop ({EC_FAN_TICK_MS}ms tick).");
             StartEcFanCurveLoop();
         }
 
@@ -2399,82 +2422,81 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
         // on its next curve evaluation).
         private void StartEcFanCurveLoop()
         {
-            if (ecFanCurveTimer != null) return; // already running
-            ecLastWrittenRpm = -1;
-            ecCurrentTargetRpm = -1;
-            ecAnchorTempC = int.MinValue;
-            ecLastForcedRewriteUtc = DateTime.MinValue;
-            ecInPanicMode = false;
-            ecFanCurveTimer = new System.Threading.Timer(
-                EcFanCurveTick,
-                state: null,
-                dueTime: 0,        // first tick immediately for responsiveness
-                period: EC_FAN_TICK_MS);
+            lock (ecFanLock)
+            {
+                if (ecFanCurveTimer != null) return; // already running
+                ecLastWrittenRpm = -1;
+                ecCurrentTargetRpm = -1;
+                ecAnchorTempC = int.MinValue;
+                ecLastForcedRewriteUtc = DateTime.MinValue;
+                ecInPanicMode = false;
+                ecLastTempUtc = DateTime.UtcNow;
+                ecFanCurveTimer = new System.Threading.Timer(
+                    EcFanCurveTick,
+                    state: null,
+                    dueTime: 0,        // first tick immediately for responsiveness
+                    period: EC_FAN_TICK_MS);
+            }
+        }
+
+        /// <summary>Gives the fan back to the firmware. Tries again, because a missed write leaves it at our last speed.</summary>
+        private bool ReleaseEcFan()
+        {
+            if (legionEcAccess == null) return true;
+            for (int i = 0; i < 3; i++)
+            {
+                if (legionEcAccess.SetTargetFanRpm(0)) return true;
+                System.Threading.Thread.Sleep(100);
+            }
+            return legionEcAccess.Reinitialize() && legionEcAccess.SetTargetFanRpm(0);
         }
 
         internal void StopEcFanCurveLoop()
         {
-            if (ecFanCurveTimer == null) return;
-            ecFanCurveTimer.Dispose();
-            ecFanCurveTimer = null;
-            ecLastWrittenRpm = -1;
-            ecCurrentTargetRpm = -1;
-            ecAnchorTempC = int.MinValue;
-            ecLastForcedRewriteUtc = DateTime.MinValue;
-            ecInPanicMode = false;
-
-            // Explicitly clear the EC's _EC_TargetRPM override register (0xC6C8 = 0
-            // means "no override, fall back to firmware curve"). Without this, the
-            // EC keeps the last RPM we wrote — leaving the fan stuck at that value
-            // when the override loop stops, especially on a process crash where
-            // this method may not be reached at all but other shutdown hooks call
-            // it. Belt-and-suspenders: also re-apply Lenovo's WMI curve so firmware
-            // re-evaluates immediately rather than waiting for its next tick.
-            try
+            // The lock lets a running tick finish, so none can set a speed after the release.
+            lock (ecFanLock)
             {
-                legionEcAccess?.SetTargetFanRpm(0);
-                Logger.Info("EC override loop stopped — wrote 0xC6C8=0 to clear target RPM override");
-            }
-            catch (Exception ex) { Logger.Debug($"EC clear on stop failed: {ex.Message}"); }
+                if (ecFanCurveTimer == null) return;
+                ecFanCurveTimer.Dispose();
+                ecFanCurveTimer = null;
+                ecLastWrittenRpm = -1;
+                ecCurrentTargetRpm = -1;
+                ecAnchorTempC = int.MinValue;
+                ecLastForcedRewriteUtc = DateTime.MinValue;
+                ecInPanicMode = false;
 
-            try
-            {
-                if (wmiService != null && fanCurve != null && fanCurve.Length == 10)
+                // Explicitly clear the EC's _EC_TargetRPM override register (0xC6C8 = 0
+                // means "no override, fall back to firmware curve"). Without this, the
+                // EC keeps the last RPM we wrote — leaving the fan stuck at that value.
+                try
                 {
-                    wmiService.SetFanCurve(fanCurve);
-                    Logger.Info("EC override loop stopped — restored Lenovo WMI fan curve");
+                    if (ReleaseEcFan()) Logger.Info("EC override loop stopped - wrote 0xC6C8=0 to clear target RPM override");
+                    else Logger.Error("EC override loop stopped, but the fan could not be given back to the firmware");
                 }
+                catch (Exception ex) { Logger.Error($"EC clear on stop failed: {ex.Message}"); }
+            }
+
+            try
+            {
+                WriteOwnCurveToFirmware("EC override loop stopped");
             }
             catch (Exception ex) { Logger.Debug($"WMI fan curve restore on unlock-off failed: {ex.Message}"); }
         }
 
         /// <summary>
-        /// Best-effort cleanup for process exit (graceful or unhandled exception).
-        /// Writes 0xC6C8=0 to release the EC fan override and re-applies the WMI
-        /// curve so firmware retakes control. Safe to call even if the EC loop was
-        /// never running. Idempotent.
+        /// Exit cleanup: lets the firmware use its curve right away, after
+        /// LegionGo2EcAccess.ReleaseFanForExit. Separate, because WMI calls can take long.
         /// </summary>
-        public void EmergencyReleaseFanOverride()
+        public void RestoreFirmwareCurveForExit()
         {
             if (!isLegionGoDetected) return;
             try
             {
-                if (legionEcAccess != null)
-                {
-                    legionEcAccess.SetTargetFanRpm(0);
-                    Logger.Warn("EmergencyReleaseFanOverride: wrote 0xC6C8=0 to release fan override");
-                }
-                if (wmiService != null && fanCurve != null && fanCurve.Length == 10)
-                {
-                    wmiService.SetFanCurve(fanCurve);
-                    Logger.Warn("EmergencyReleaseFanOverride: re-applied WMI fan curve");
-                }
+                WriteOwnCurveToFirmware("exit");
             }
             catch (Exception ex)
             {
-                // Last-ditch: log to the system event log too, since we may be exiting
-                // and the file logger could be torn down.
-                try { Logger.Error($"EmergencyReleaseFanOverride failed: {ex}"); } catch { }
+                try { Logger.Error($"RestoreFirmwareCurveForExit failed: {ex}"); } catch { }
             }
         }
 
@@ -2496,7 +2518,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 bool healthy = legionEcAccess.IsAvailable && legionEcAccess.GetCurrentFanRpm() >= 0;
                 if (!healthy)
                 {
-                    Logger.Warn("Resume: EC fan access unhealthy after wake — reinitializing PawnIO path");
+                    Logger.Warn("Resume: EC fan access unhealthy after wake - reinitializing PawnIO path");
                     if (!legionEcAccess.Reinitialize())
                     {
                         Logger.Warn("Resume: EC access reinit failed; tick-level self-heal will keep retrying");
@@ -2510,7 +2532,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 ecLastWrittenRpm = -1;
                 ecLastForcedRewriteUtc = DateTime.MinValue;
                 ecConsecutiveWriteFailures = 0;
-                Logger.Info("Resume: EC fan override state reset — curve reasserts on next tick");
+                Logger.Info("Resume: EC fan override state reset - curve reasserts on next tick");
             }
             catch (Exception ex)
             {
@@ -2520,13 +2542,35 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
 
         private void EcFanCurveTick(object _)
         {
+            // A tick that is held up must not pile up with the next ones.
+            if (!System.Threading.Monitor.TryEnter(ecFanLock, 500)) return;
             try
             {
-                if (!fanCurveUnlocked || legionEcAccess == null || !legionEcAccess.IsAvailable)
-                    return;
+                if (ecFanCurveTimer == null || !fanCurveUnlocked || legionEcAccess == null) return;
+
+                if (!legionEcAccess.IsAvailable)
+                {
+                    // A rebuild can fail right after sleep. Keep trying, the last speed is still set.
+                    if (DateTime.UtcNow < ecNextReinitUtc) return;
+                    ecNextReinitUtc = DateTime.UtcNow.AddSeconds(15);
+                    if (!legionEcAccess.Reinitialize()) return;
+                    ecLastWrittenRpm = -1;
+                    Logger.Info("EC fan tick: EC access is back");
+                }
 
                 int tempC = ReadFanControlTempForEcLoop();
-                if (tempC < 0) return; // sensor read failed; skip this tick
+                if (tempC < 0 && !fanFullSpeed)
+                {
+                    // Without a temperature nobody would speed the fan up: let the firmware do it.
+                    if (ecLastWrittenRpm != 0 && (DateTime.UtcNow - ecLastTempUtc).TotalSeconds > 15 && ReleaseEcFan())
+                    {
+                        Logger.Warn("EC fan tick: no CPU temperature for 15 s - fan given back to the firmware until it returns");
+                        ecLastWrittenRpm = 0;
+                        ecAnchorTempC = int.MinValue;
+                    }
+                    return;
+                }
+                if (tempC >= 0) ecLastTempUtc = DateTime.UtcNow;
 
                 // --- Software thermal failsafe (panic mode). ---
                 // Fires BEFORE anchor + curve logic. Bypasses smoothing entirely so the
@@ -2543,7 +2587,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
 
                     if (!ecInPanicMode)
                     {
-                        Logger.Warn($"EC fan PANIC: temp={tempC}°C ≥ {EC_FAN_PANIC_TEMP_C}°C — forcing fan to {panicRpm} RPM (max of {EC_FAN_PANIC_MIN_RPM} firmware-failsafe and {curveMaxRpm} curve-max). Curve and anchor logic bypassed until temp drops.");
+                        Logger.Warn($"EC fan PANIC: temp={tempC}°C ≥ {EC_FAN_PANIC_TEMP_C}°C - forcing fan to {panicRpm} RPM (max of {EC_FAN_PANIC_MIN_RPM} firmware-failsafe and {curveMaxRpm} curve-max). Curve and anchor logic bypassed until temp drops.");
                         ecInPanicMode = true;
                     }
 
@@ -2558,7 +2602,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
 
                 if (ecInPanicMode)
                 {
-                    Logger.Info($"EC fan PANIC cleared: temp={tempC}°C dropped below {EC_FAN_PANIC_TEMP_C}°C — resuming curve-driven control.");
+                    Logger.Info($"EC fan PANIC cleared: temp={tempC}°C dropped below {EC_FAN_PANIC_TEMP_C}°C - resuming curve-driven control.");
                     ecInPanicMode = false;
                     // Force a fresh anchor evaluation so we don't keep panic RPM after panic ends.
                     ecAnchorTempC = int.MinValue;
@@ -2576,7 +2620,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                     int fullRpm = Math.Min(EC_FAN_MAX_RPM, 65535);
                     if (!ecInFullSpeed)
                     {
-                        Logger.Info($"EC fan FULL SPEED engaged — commanding {fullRpm} RPM via 0xC6C8 (curve/anchor bypassed until Full Speed is turned off).");
+                        Logger.Info($"EC fan FULL SPEED engaged - commanding {fullRpm} RPM via 0xC6C8 (curve/anchor bypassed until Full Speed is turned off).");
                         ecInFullSpeed = true;
                     }
                     if (legionEcAccess.SetTargetFanRpm((ushort)fullRpm))
@@ -2590,7 +2634,7 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
 
                 if (ecInFullSpeed)
                 {
-                    Logger.Info("EC fan FULL SPEED cleared — resuming curve-driven control.");
+                    Logger.Info("EC fan FULL SPEED cleared - resuming curve-driven control.");
                     ecInFullSpeed = false;
                     // Fresh anchor so we don't hold max RPM after Full Speed ends.
                     ecAnchorTempC = int.MinValue;
@@ -2608,13 +2652,10 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                 if (anchorMoved)
                 {
                     int percent = InterpolateFanCurvePercent(tempC);
-                    int targetRpm = (int)Math.Round(percent * EC_FAN_MAX_RPM / 100.0);
-
-                    // EC reg 0xC6C8 treats value 0 as "no override — fall back to firmware
-                    // curve". To honor a user-configured 0% point we have to write 1
-                    // (Rodpad's pattern); the EC then drives fan to its hardware minimum.
-                    if (targetRpm < 1) targetRpm = 1;
-                    if (targetRpm > 65535) targetRpm = 65535;
+                    // The lowest speed was only measured on the Go 2.
+                    int targetRpm = deviceInfo?.DeviceType == Shared.Enums.DeviceType.LegionGo2
+                        ? LegionFanSpeed.TargetRpm(percent)
+                        : Math.Max(1, percent * EC_FAN_MAX_RPM / 100);
 
                     if (targetRpm != ecCurrentTargetRpm)
                     {
@@ -2648,11 +2689,11 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                     {
                         // Stale PawnIO handle (typically after sleep/hibernate) —
                         // rebuild the access path instead of failing forever.
-                        Logger.Warn($"EC fan tick: {ecConsecutiveWriteFailures} consecutive write failures — reinitializing EC access path");
+                        Logger.Warn($"EC fan tick: {ecConsecutiveWriteFailures} consecutive write failures - reinitializing EC access path");
                         ecConsecutiveWriteFailures = 0;
                         if (legionEcAccess.Reinitialize())
                         {
-                            Logger.Info("EC fan tick: EC access path rebuilt — forcing immediate rewrite next tick");
+                            Logger.Info("EC fan tick: EC access path rebuilt - forcing immediate rewrite next tick");
                             ecLastWrittenRpm = -1; // guarantee the next tick writes
                         }
                         else
@@ -2670,6 +2711,10 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             {
                 Logger.Warn($"EC fan tick exception: {ex.Message}");
             }
+            finally
+            {
+                System.Threading.Monitor.Exit(ecFanLock);
+            }
         }
 
         // Source temperature for the EC override loop. We use the AMD CPU temperature
@@ -2686,7 +2731,9 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
         {
             try
             {
-                if (performanceManager?.CPUTemperature != null && performanceManager.CPUTemperature.Value > 0)
+                // An old value would keep the fan slow while the device heats up.
+                if (performanceManager?.CPUTemperature != null && performanceManager.CPUTemperature.Value > 0
+                    && (DateTime.UtcNow - performanceManager.CPUTemperatureReadUtc).TotalSeconds < 15)
                     return (int)performanceManager.CPUTemperature.Value;
             }
             catch { /* fall through */ }
@@ -2828,6 +2875,25 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
             {
                 Logger.Error($"Error parsing fan curve data: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// Writes the user's curve to the firmware, and only that: in Custom mode, with a curve the
+        /// user has changed. Quiet, Balanced and Performance have their own curves in the firmware.
+        /// Before, every start and exit wrote a curve in any mode, for most people a default one that
+        /// starts at 44 % (#102, #107).
+        /// </summary>
+        private void WriteOwnCurveToFirmware(string reason)
+        {
+            if (wmiService == null || fanCurve == null || fanCurve.Length != 10) return;
+            if (pendingPerformanceMode >= 0) return; // comes again once the new mode is set
+            if (performanceMode != 255 || fanCurve.SequenceEqual(LenovoWMIService.DefaultFanCurve))
+            {
+                Logger.Info($"Fan curve not written ({reason}): mode {performanceMode} uses the firmware's own");
+                return;
+            }
+            var result = wmiService.SetFanCurve(fanCurve);
+            Logger.Info($"Fan curve written ({reason}): [{string.Join(",", fanCurve)}]%, {result.Message}");
         }
 
         private void ApplyFanCurve()
@@ -3331,11 +3397,28 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
         {
             try
             {
-                // Read fan RPM for internal use (OSD)
-                var fanResult = wmiService.GetCpuFanSpeed();
-                if (fanResult.Success && fanResult.Result.HasValue)
+                // Read fan RPM for internal use (OSD). Prefer the EC register when
+                // PawnIO access is already up (fan-curve users): GetCurrentFanRpm is
+                // a port read (~free) vs a ~30ms WMI round-trip - the single largest
+                // line in the idle Update-timings breakdown (2026-08-03). WMI stays
+                // the fallback for units without EC access.
+                bool gotEcRpm = false;
+                if (legionEcAccess != null && legionEcAccess.IsAvailable)
                 {
-                    cpuFanSpeed = fanResult.Result.Value;
+                    try
+                    {
+                        int ecRpm = legionEcAccess.GetCurrentFanRpm();
+                        if (ecRpm >= 0) { cpuFanSpeed = ecRpm; gotEcRpm = true; }
+                    }
+                    catch { /* fall through to WMI */ }
+                }
+                if (!gotEcRpm)
+                {
+                    var fanResult = wmiService.GetCpuFanSpeed();
+                    if (fanResult.Success && fanResult.Result.HasValue)
+                    {
+                        cpuFanSpeed = fanResult.Result.Value;
+                    }
                 }
 
                 // Always push RPM so the OSD + quick-settings fan readout shows a value
@@ -3353,13 +3436,8 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                         LegionFanSensorTemp.UpdateTemp(fanSensorResult.Result.Value);
                     }
 
-                    // Also send CPU temp for reference (VRM temp with fallback to CPU temp)
-                    if (performanceManager?.VRMTemperature != null && performanceManager.VRMTemperature.Value > 0)
-                    {
-                        int vrmTemp = (int)performanceManager.VRMTemperature.Value;
-                        LegionCPUCurrentTemp.UpdateTemp(vrmTemp);
-                    }
-                    else if (performanceManager?.CPUTemperature != null)
+                    // Also send the CPU temp, the one the fan override follows
+                    if (performanceManager?.CPUTemperature != null)
                     {
                         int cpuTemp = (int)performanceManager.CPUTemperature.Value;
                         LegionCPUCurrentTemp.UpdateTemp(cpuTemp);
@@ -3392,13 +3470,8 @@ namespace XboxGamingBarHelper.Devices.Libraries.Legion
                     LegionFanSensorTemp.UpdateTemp(fanSensorResult.Value.Result.Value);
                 }
 
-                // Also push CPU temp for reference (VRM temp with fallback to CPU temp)
-                if (performanceManager?.VRMTemperature != null && performanceManager.VRMTemperature.Value > 0)
-                {
-                    int vrmTemp = (int)performanceManager.VRMTemperature.Value;
-                    LegionCPUCurrentTemp.UpdateTemp(vrmTemp);
-                }
-                else if (performanceManager?.CPUTemperature != null)
+                // Also push the CPU temp, the one the fan override follows
+                if (performanceManager?.CPUTemperature != null)
                 {
                     int cpuTemp = (int)performanceManager.CPUTemperature.Value;
                     LegionCPUCurrentTemp.UpdateTemp(cpuTemp);

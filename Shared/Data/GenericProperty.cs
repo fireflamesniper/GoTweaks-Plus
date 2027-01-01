@@ -37,7 +37,12 @@ namespace Shared.Data
         /// <summary>
         /// The last time this property was updated.
         /// </summary>
-        public override long UpdatedTime => lastUpdatedTime;
+        // Both processes read the same clock, so a stamp well ahead of it means the clock was set
+        // back (daylight saving, time zone, sync). Count it as the oldest, or every change would be
+        // ignored until the clock catches up. Profile switches stamp TDP one second ahead on purpose.
+        public override long UpdatedTime => IsFromBeforeClockChange(lastUpdatedTime) ? 1 : lastUpdatedTime;
+
+        protected static bool IsFromBeforeClockChange(long ticks) => ticks > DateTime.Now.AddMinutes(1).Ticks;
 
         public static implicit operator ValueType(GenericProperty<ValueType> property)
         {
@@ -190,7 +195,7 @@ namespace Shared.Data
                 updatedTime = DateTime.Now.Ticks;
             }
 
-            if (updatedTime < lastUpdatedTime)
+            if (updatedTime < UpdatedTime)
             {
                 Logger.Debug($"Skip value {newValue} of {Function} because it is older than current value {updatedTime} vs {lastUpdatedTime}.");
                 return false;
@@ -277,7 +282,7 @@ namespace Shared.Data
         /// </summary>
         protected bool SetValueSilent(ValueType newValue, long updatedTime)
         {
-            if (updatedTime < lastUpdatedTime)
+            if (updatedTime < UpdatedTime)
             {
                 return false;
             }
@@ -455,7 +460,7 @@ namespace Shared.Data
                 updatedTime = DateTime.Now.Ticks;
             }
 
-            if (updatedTime < lastUpdatedTime)
+            if (updatedTime < UpdatedTime)
             {
                 Logger.Debug($"Skip silent set value {newValue} of {Function} because it is older than current value {updatedTime} vs {lastUpdatedTime}.");
                 return false;
@@ -488,6 +493,15 @@ namespace Shared.Data
             lastUpdatedTime = updatedTime;
             Logger.Debug($"Silent set {Function} to {myTypeValue}");
             return true;
+        }
+
+        /// <summary>
+        /// Sets a value this process decided on, such as one from a profile. SetValue without a time
+        /// is ignored once the property has a real timestamp.
+        /// </summary>
+        public bool SetValueNow(ValueType newValue)
+        {
+            return SetValue((object)newValue, Math.Max(DateTime.Now.Ticks, UpdatedTime));
         }
 
         /// <summary>

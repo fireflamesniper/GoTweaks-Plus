@@ -319,6 +319,8 @@ namespace XboxGamingBarHelper.Windows
         // refresh and display topology rarely changes, so re-resolve on failure.
         private static string _primaryDisplayDeviceName;
 
+        public static void ForgetPrimaryDisplay() => _primaryDisplayDeviceName = null;
+
         private static string GetPrimaryDisplayDeviceName()
         {
             try
@@ -431,10 +433,8 @@ namespace XboxGamingBarHelper.Windows
 
             try
             {
-                var process = Process.GetProcessById(pid);
-                bool isFrameHost = false;
-                try { isFrameHost = string.Equals(process.ProcessName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase); }
-                catch { }
+                bool isFrameHost = TryGetProcessInfo(pid, out _, out string fgName)
+                    && string.Equals(fgName, "ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
                 if (isFrameHost && TryResolveUwpAppFromFrameHost(fg, out int realPid, out string realPath, out string realProcessName))
                 {
                     // Don't surface GoTweaks itself as the foreground "game" — our widget is also
@@ -453,11 +453,146 @@ namespace XboxGamingBarHelper.Windows
             return pid;
         }
 
+        // ---- Process-info cache (game-detection scan cost, 2026-08-03) ----
+        // The 1Hz window scan used to run Process.GetProcessById + MainModule for
+        // EVERY visible window on EVERY tick. MainModule walks the process's module
+        // list and throws Win32Exception for protected (anti-cheat) processes each
+        // time, making the scan a top idle-CPU cost. Replacement: resolve each PID
+        // once via OpenProcess(QUERY_LIMITED_INFORMATION) + QueryFullProcessImageName
+        // (no module walk; succeeds on protected processes) and HOLD the query
+        // handle in the cache. The held handle pins the PID against reuse, so the
+        // cache cannot silently go stale: a 0-timeout wait answers alive-or-exited
+        // for free, and exited entries are dropped and re-resolved.
+        private sealed class CachedProcessInfo
+        {
+            public IntPtr Handle;   // PROCESS_QUERY_LIMITED_INFORMATION, held open
+            public string Path;
+            public string Name;     // exe name without extension (Process.ProcessName parity)
+            public int LastSeenSweep;
+        }
+
+        private static readonly object processCacheLock = new object();
+        private static readonly Dictionary<int, CachedProcessInfo> processInfoCache = new Dictionary<int, CachedProcessInfo>();
+        private static int processCacheSweep;
+        private const int ProcessCacheEvictSweeps = 30; // not seen for ~30 scans -> release handle
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+        private const uint STILL_ACTIVE = 259;
+
+        /// <summary>
+        /// Works with PROCESS_QUERY_LIMITED_INFORMATION, which also opens protected games.
+        /// WaitForSingleObject needs SYNCHRONIZE as well: without it every process looked
+        /// exited, so the caches and the "game still running" checks never worked.
+        /// </summary>
+        private static bool IsHandleAlive(IntPtr process) =>
+            GetExitCodeProcess(process, out uint code) && code == STILL_ACTIVE;
+        private const int ERROR_ACCESS_DENIED = 5;
+
+        /// <summary>
+        /// Resolves a PID to (path, name) through the held-handle cache: one
+        /// process open per process LIFETIME instead of per window per tick.
+        /// Returns false when the process cannot be opened even for limited query
+        /// (rare); callers keep empty strings, matching the old protected-process
+        /// behavior.
+        /// </summary>
+        public static bool TryGetProcessInfo(int pid, out string path, out string name)
+        {
+            path = string.Empty;
+            name = string.Empty;
+            if (pid <= 0) return false;
+            lock (processCacheLock)
+            {
+                if (processInfoCache.TryGetValue(pid, out var cached))
+                {
+                    if (IsHandleAlive(cached.Handle))
+                    {
+                        cached.LastSeenSweep = processCacheSweep;
+                        path = cached.Path;
+                        name = cached.Name;
+                        return true;
+                    }
+                    // Exited; this PID may now belong to a different process.
+                    CloseHandle(cached.Handle);
+                    processInfoCache.Remove(pid);
+                }
+
+                IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+                if (hProc == IntPtr.Zero) return false;
+
+                var pathBuf = new StringBuilder(1024);
+                uint size = (uint)pathBuf.Capacity;
+                string resolvedPath = QueryFullProcessImageName(hProc, 0, pathBuf, ref size)
+                    ? pathBuf.ToString()
+                    : string.Empty;
+
+                string resolvedName = string.Empty;
+                try { resolvedName = System.IO.Path.GetFileNameWithoutExtension(resolvedPath); } catch { }
+
+                processInfoCache[pid] = new CachedProcessInfo
+                {
+                    Handle = hProc,
+                    Path = resolvedPath,
+                    Name = resolvedName,
+                    LastSeenSweep = processCacheSweep,
+                };
+                path = resolvedPath;
+                name = resolvedName;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Cheap liveness check (game-detection fast path): 0-timeout wait on the
+        /// cached held handle; transient OpenProcess for uncached PIDs.
+        /// ACCESS_DENIED counts as alive - the process exists but is protected.
+        /// </summary>
+        public static bool IsProcessAlive(int pid)
+        {
+            if (pid <= 0) return false;
+            lock (processCacheLock)
+            {
+                if (processInfoCache.TryGetValue(pid, out var cached))
+                    return IsHandleAlive(cached.Handle);
+            }
+            IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (hProc == IntPtr.Zero)
+                return Marshal.GetLastWin32Error() == ERROR_ACCESS_DENIED;
+            try { return IsHandleAlive(hProc); }
+            finally { CloseHandle(hProc); }
+        }
+
+        /// <summary>Ages out cache entries whose window hasn't been seen recently.</summary>
+        private static void SweepProcessCache()
+        {
+            lock (processCacheLock)
+            {
+                processCacheSweep++;
+                List<int> evictPids = null;
+                foreach (var kvp in processInfoCache)
+                {
+                    if (processCacheSweep - kvp.Value.LastSeenSweep > ProcessCacheEvictSweeps)
+                        (evictPids ?? (evictPids = new List<int>())).Add(kvp.Key);
+                }
+                if (evictPids != null)
+                {
+                    foreach (int pid in evictPids)
+                    {
+                        CloseHandle(processInfoCache[pid].Handle);
+                        processInfoCache.Remove(pid);
+                    }
+                }
+            }
+        }
+
         public static void GetOpenWindows(IDictionary<int, ProcessWindow> windows)
         {
             var shellWindow = GetShellWindow();
             // Get the exact window handle that has keyboard focus
             var focusedWindowHandle = GetForegroundWindow();
+
+            SweepProcessCache();
 
             if (windows == null)
             {
@@ -486,32 +621,12 @@ namespace XboxGamingBarHelper.Windows
 
                 try
                 {
-                    var process = Process.GetProcessById(processId);
-                    string processPath = string.Empty;
-                    string processName = string.Empty;
-                    try
-                    {
-                        processName = process.ProcessName;
-                    }
-                    catch (Exception)
-                    {
-                        // Can't access ProcessName for protected processes
-                    }
-                    try
-                    {
-                        // MainModule access can throw Win32Exception for protected processes
-                        // even with null-conditional operator
-                        var mainModule = process.MainModule;
-                        if (mainModule != null)
-                        {
-                            processPath = mainModule.FileName ?? string.Empty;
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        // Can't access MainModule for protected processes (anti-cheat, system processes)
-                        // Continue with empty path - this is normal
-                    }
+                    // Held-handle cache: one OpenProcess+QueryFullProcessImageName
+                    // per process lifetime, not GetProcessById+MainModule per
+                    // window per tick (and no Win32Exception storm from
+                    // protected processes). Empty strings on failure keep the
+                    // old protected-process behavior.
+                    TryGetProcessInfo(processId, out string processPath, out string processName);
 
                     // UWP/MSIX apps (Forza Horizon 4, anything from the Microsoft Store / Game
                     // Pass) are hosted by ApplicationFrameHost.exe — the window we just saw is the
@@ -542,6 +657,10 @@ namespace XboxGamingBarHelper.Windows
                     // Track focus by exact window handle - only the window with keyboard focus is marked as foreground
                     // This allows different windows from the same app to have different profiles
                     bool hasFocus = (hWnd == focusedWindowHandle);
+
+                    // One entry per process: a second window, like an emulator's console, must
+                    // not replace the one in front.
+                    if (!hasFocus && windows.TryGetValue(processId, out var known) && known.IsForeground) return true;
 
                     windows[processId] = new ProcessWindow(processId, hWnd, windowTitle, processName, processPath, hasFocus);
                 }
@@ -621,6 +740,15 @@ namespace XboxGamingBarHelper.Windows
                 Console.WriteLine("Error: Could not retrieve current display settings.");
                 return false;
             }
+
+            // Already at the requested rate: do NOT re-apply. ChangeDisplaySettings
+            // with CDS_UPDATEREGISTRY pins a FIXED mode - on a Dynamic Refresh Rate
+            // panel that kicks the display out of Dynamic mode, so an echo-set
+            // (e.g. helper re-pushing the sampled current rate after a display
+            // change) must never reach the hardware. (Field report 2026-08-03:
+            // "GoTweaks detects 60Hz when DRR is enabled at 144Hz".)
+            if (mode.dmDisplayFrequency == targetRate)
+                return true;
 
             mode.dmDisplayFrequency = targetRate;
             mode.dmFields = DM_DISPLAYFREQUENCY;
@@ -1263,6 +1391,12 @@ namespace XboxGamingBarHelper.Windows
         private static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE setPacket);
 
         [DllImport("user32.dll")]
+        private static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SET_HDR_STATE setPacket);
+
+        [DllImport("user32.dll")]
+        private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 requestPacket);
+
+        [DllImport("user32.dll")]
         private static extern int DisplayConfigSetDeviceInfo(ref DISPLAYCONFIG_SET_SDR_WHITE_LEVEL setPacket);
 
         [DllImport("user32.dll")]
@@ -1288,6 +1422,10 @@ namespace XboxGamingBarHelper.Windows
 
         private const int DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO = 9;
         private const int DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE = 10;
+        // Windows 11 24H2 additions (wingdi.h, sequential after GET_SDR_WHITE_LEVEL=11):
+        // 12 GET_MONITOR_SPECIALIZATION, 13 SET_MONITOR_SPECIALIZATION, 14 SET_RESERVED1.
+        private const int DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2 = 15;
+        private const int DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE = 16;
 
         // Undocumented packet types for SDR white-level write — different reverse-engineered
         // sources cite different values. -18 is what Go2HDR ships with (verified working on
@@ -1437,6 +1575,30 @@ namespace XboxGamingBarHelper.Windows
             public uint enableAdvancedColor;
         }
 
+        // 24H2: distinguishes HDR from SDR-with-Automatic-Color-Management. Under
+        // ACM the legacy advancedColorEnabled bit is TRUE with HDR OFF, which made
+        // GoTweaks report HDR as running (field report 2026-08-03).
+        // activeColorMode: 0=SDR, 1=WCG, 2=HDR.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint value;
+            public uint colorEncoding;
+            public uint bitsPerColorChannel;
+            public uint activeColorMode;
+
+            public bool HighDynamicRangeSupported => (value & 0x10) == 0x10;
+            public bool HdrActive => activeColorMode == 2;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_SET_HDR_STATE
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint enableHdr;
+        }
+
         // SDR white level is sent in units of 1/1000 of 80 nits (i.e. nits * 1000 / 80).
         // Two known struct layouts in the wild: one ends with a UCHAR finalValue (Pack=4, total 28 bytes),
         // one with ULONG finalValue (Pack=4, total 32 bytes). Different Win11 builds accept different ones —
@@ -1577,6 +1739,23 @@ namespace XboxGamingBarHelper.Windows
                 // Check the first/primary display
                 if (paths.Length > 0)
                 {
+                    // 24H2+: ADVANCED_COLOR_INFO_2's activeColorMode tells HDR apart
+                    // from SDR-with-ACM. The legacy advancedColorEnabled bit is TRUE
+                    // under ACM with HDR off, so it false-positives on ACM systems.
+                    var colorInfo2 = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2();
+                    colorInfo2.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2;
+                    colorInfo2.header.size = Marshal.SizeOf<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2>();
+                    colorInfo2.header.adapterId = paths[0].targetInfo.adapterId;
+                    colorInfo2.header.id = paths[0].targetInfo.id;
+
+                    if (DisplayConfigGetDeviceInfo(ref colorInfo2) == ERROR_SUCCESS)
+                    {
+                        Logger.Info($"HDR (info2): supported={colorInfo2.HighDynamicRangeSupported}, activeColorMode={colorInfo2.activeColorMode}, hdrActive={colorInfo2.HdrActive}");
+                        return (colorInfo2.HighDynamicRangeSupported, colorInfo2.HdrActive);
+                    }
+                    // Older Windows: fall back to the legacy advanced-color check
+                    // (no ACM there, so the bit is trustworthy).
+
                     var colorInfo = new DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO();
                     colorInfo.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
                     colorInfo.header.size = Marshal.SizeOf<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>();
@@ -1630,6 +1809,22 @@ namespace XboxGamingBarHelper.Windows
 
                 if (paths.Length > 0)
                 {
+                    // 24H2+: SET_HDR_STATE toggles HDR specifically. The legacy
+                    // SET_ADVANCED_COLOR_STATE toggles "advanced color", which on an
+                    // ACM system flips ACM rather than HDR.
+                    var setHdr = new DISPLAYCONFIG_SET_HDR_STATE();
+                    setHdr.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_HDR_STATE;
+                    setHdr.header.size = Marshal.SizeOf<DISPLAYCONFIG_SET_HDR_STATE>();
+                    setHdr.header.adapterId = paths[0].targetInfo.adapterId;
+                    setHdr.header.id = paths[0].targetInfo.id;
+                    setHdr.enableHdr = enable ? 1u : 0u;
+                    if (DisplayConfigSetDeviceInfo(ref setHdr) == ERROR_SUCCESS)
+                    {
+                        Logger.Info($"HDR set via SET_HDR_STATE: {enable}");
+                        return true;
+                    }
+                    // Older Windows: legacy advanced-color toggle.
+
                     var setState = new DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE();
                     setState.header.type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE;
                     setState.header.size = Marshal.SizeOf<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>();
@@ -1845,7 +2040,7 @@ namespace XboxGamingBarHelper.Windows
                     {
                         // Calculate actual refresh rate (e.g., 144000/1000 = 144Hz, 143998/1000 ≈ 144Hz)
                         int hz = (int)Math.Round((double)refreshRate.Numerator / refreshRate.Denominator);
-                        Logger.Info($"QueryDisplayConfig refresh rate: {refreshRate.Numerator}/{refreshRate.Denominator} = {hz}Hz");
+                        Logger.Debug($"QueryDisplayConfig refresh rate: {refreshRate.Numerator}/{refreshRate.Denominator} = {hz}Hz");
                         return hz;
                     }
                 }

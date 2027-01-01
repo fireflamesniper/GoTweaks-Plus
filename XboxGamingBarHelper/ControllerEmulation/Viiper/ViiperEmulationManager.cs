@@ -289,6 +289,8 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
             // visible in helper_2026-05-20_23.log around 23:13:14.
             lock (startLock)
             {
+                if (closed) return;
+
                 // Attached-controller auto-off: the Legion pad is "turned off" while another
                 // gamepad is in use, so no virtual pad (full or guide-only) may stay plugged —
                 // it would still mirror the Legion input and could grab player 1.
@@ -575,7 +577,7 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
 
         private void StartGuideOnly()
         {
-            if (guideOnlyMode) return;
+            if (guideOnlyMode || closed) return;
 
             if (settingsManager?.UsbipInstalled != null && !settingsManager.UsbipInstalled.Value)
             {
@@ -716,11 +718,11 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
             guideOnlyPhysicalXInputSlot = physical;
             if (physical < 0)
             {
-                Logger.Warn($"VIIPER guide-only: no Legion (VID:17EF) XInput slot found [{summary}] — rumble forwarding disabled");
+                Logger.Warn($"VIIPER guide-only: no Legion (VID:17EF) XInput slot found [{summary}] - rumble forwarding disabled");
             }
             else
             {
-                Logger.Info($"VIIPER guide-only: XInput slots [{summary}] — physical Legion=slot{physical}, rumble forwarded there");
+                Logger.Info($"VIIPER guide-only: XInput slots [{summary}] - physical Legion=slot{physical}, rumble forwarded there");
             }
         }
 
@@ -784,6 +786,10 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
         // a service.Dispose() that wiped out the first caller's working state.
         private readonly object startLock = new object();
 
+        // Set once when the helper exits. Stopping a pad re-evaluates the Guide route, which
+        // started a new one that lost its server a moment later, when the process ended.
+        private static bool closed => ViiperService.Closing;
+
         /// <summary>
         /// Idempotent start. Returns true if VIIPER is (or became) running.
         /// Safe to call when usbip-win2 is missing — returns false with a logged error.
@@ -804,6 +810,7 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
         private bool StartLocked()
         {
             if (isRunning) return true;
+            if (closed) return false;
 
             if (settingsManager?.UsbipInstalled != null && !settingsManager.UsbipInstalled.Value)
             {
@@ -901,6 +908,7 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
                 {
                     Logger.Warn("VIIPER joycon-pair: secondary joycon-right add failed; tearing down primary.");
                     ReleaseSuppressionAfterFailedStart();
+                    UsbipCli.DetachAll();
                     service.RemoveDevice(activeBusId, activeDeviceId);
                     service.RemoveBus(activeBusId);
                     service.Dispose();
@@ -1082,7 +1090,7 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
             if (legionManager?.LegionOsReportingDisabled?.Value == true
                 && legionManager?.LegionGoDetected?.Value == true)
             {
-                Logger.Warn("VIIPER input source XInput is unavailable while OS reporting is disabled (04/0f vendor-exclusive) — using Legion Go HID for this session");
+                Logger.Warn("VIIPER input source XInput is unavailable while OS reporting is disabled (04/0f vendor-exclusive) - using Legion Go HID for this session");
                 return ViiperInputSourceKind.LegionHid;
             }
             return ViiperInputSourceKind.XInput;
@@ -1261,11 +1269,13 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
 
         private void PerformDeviceConfigSwap()
         {
+            // startLock too: switching emulation off must not detach the pad being added here.
             lock (_deviceSwapLock)
+            lock (startLock)
             {
             try
             {
-            if (!isRunning) return;
+            if (!isRunning || closed) return;
 
             string oldType = activeDeviceType;
             string newType;
@@ -1333,7 +1343,7 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
                     }
                     else
                     {
-                        Logger.Warn($"VIIPER hot-swap recovery failed — no virtual device active.");
+                        Logger.Warn($"VIIPER hot-swap recovery failed - no virtual device active.");
                         activeDeviceId = 0;
                     }
                     return;
@@ -1383,6 +1393,20 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
             }
             catch (Exception ex) { Logger.Error(ex, "PerformDeviceConfigSwap threw"); }
             } // _deviceSwapLock
+        }
+
+        /// <summary>For exit and uninstall: removes any pad, and no new one is started.</summary>
+        public void StopForGood()
+        {
+            ViiperService.Closing = true;
+            // Waits for a start or a change of type that is under way, so no pad is left
+            // half attached. Same lock order as PerformDeviceConfigSwap.
+            lock (_deviceSwapLock)
+            lock (startLock)
+            {
+                StopLocked();
+                StopGuideOnly();
+            }
         }
 
         public void Stop()
@@ -1516,8 +1540,7 @@ namespace XboxGamingBarHelper.ControllerEmulation.Viiper
                         settingsManager.ViiperAccelTuning.PropertyChanged -= OnGyroTuningChanged;
                     }
                 }
-                Stop();
-                if (guideOnlyMode) StopGuideOnly();
+                StopForGood();
                 try { forwarder?.Dispose(); }
                 catch (Exception ex) { Logger.Warn($"forwarder.Dispose threw: {ex.Message}"); }
                 if (object.ReferenceEquals(activeInstance, this)) activeInstance = null;
