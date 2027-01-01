@@ -30,6 +30,8 @@ namespace XboxGamingBarHelper.Labs
         // (Slot 7 briefly held "Call Steam Guide" in 0.3.2791 — removed as identical to this;
         // a saved 7 therefore still maps to the same Guide behavior.)
         XboxButton = 7,
+        // "Shift + Tab": keyboard chord that opens the Steam in-game overlay (ShiftTabAction).
+        ShiftTab = 8,
     }
 
     /// <summary>
@@ -1847,6 +1849,10 @@ namespace XboxGamingBarHelper.Labs
                     {
                         Logger.Error($"LegionButtonMonitor: Scroll FocusGoTweaks exception: {ex.Message}");
                     }
+                    break;
+
+                case LegionButtonAction.ShiftTab:
+                    ShiftTabAction.Fire(actionName);
                     break;
             }
         }
@@ -4579,6 +4585,10 @@ namespace XboxGamingBarHelper.Labs
                         Logger.Info($"LegionButtonMonitor: {buttonName} pressed -> Toggle Controller Emulation");
                         try { OnToggleControllerEmulationRequested?.Invoke(); }
                         catch (Exception ex) { Logger.Error($"Toggle Controller Emulation failed: {ex.Message}"); }
+                        break;
+
+                    case LegionButtonAction.ShiftTab:
+                        ShiftTabAction.Fire(buttonName);
                         break;
                 }
             }

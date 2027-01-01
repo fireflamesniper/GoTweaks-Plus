@@ -1339,6 +1339,7 @@ namespace XboxGamingBarHelper
                                        actionType == 5 ? "Touch Keyboard" :
                                        actionType == 6 ? "Toggle Controller Emu" :
                                        actionType == 7 ? "Xbox Button" :
+                                       actionType == 8 ? "Shift + Tab" :
                                        $"Action {actionType}";
                     Logger.Info($"Labs: Legion {button} button configured -> {actionName}");
                     return true;
@@ -1428,6 +1429,7 @@ namespace XboxGamingBarHelper
                                        actionType == 5 ? "Touch Keyboard" :
                                        actionType == 6 ? "Toggle Controller Emu" :
                                        actionType == 7 ? "Xbox Button" :
+                                       actionType == 8 ? "Shift + Tab" :
                                        $"Action {actionType}";
                     Logger.Info($"Labs: Scroll {direction} configured -> {actionName}");
                     return true;

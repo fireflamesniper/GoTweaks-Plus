@@ -8572,6 +8572,7 @@
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
                                             <ComboBoxItem Content="Xbox Button"/>
+                                            <ComboBoxItem Content="Shift + Tab (Steam Overlay)"/>
                                         </ComboBox>
                                     </Grid>
 
@@ -8627,6 +8628,7 @@
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
                                             <ComboBoxItem Content="Xbox Button"/>
+                                            <ComboBoxItem Content="Shift + Tab (Steam Overlay)"/>
                                         </ComboBox>
                                     </Grid>
                                     <StackPanel x:Name="LegionLLongShortcutPanel" Margin="0,8,0,0" HorizontalAlignment="Right" Visibility="Collapsed" Orientation="Horizontal">
@@ -8682,6 +8684,7 @@
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
                                             <ComboBoxItem Content="Xbox Button"/>
+                                            <ComboBoxItem Content="Shift + Tab (Steam Overlay)"/>
                                         </ComboBox>
                                     </Grid>
 
@@ -8737,6 +8740,7 @@
                                             <ComboBoxItem Content="Touch Keyboard"/>
                                             <ComboBoxItem Content="Toggle Controller Emu"/>
                                             <ComboBoxItem Content="Xbox Button"/>
+                                            <ComboBoxItem Content="Shift + Tab (Steam Overlay)"/>
                                         </ComboBox>
                                     </Grid>
                                     <StackPanel x:Name="LegionRLongShortcutPanel" Margin="0,8,0,0" HorizontalAlignment="Right" Visibility="Collapsed" Orientation="Horizontal">
